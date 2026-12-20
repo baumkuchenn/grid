@@ -1,0 +1,293 @@
+//! Muji design tokens and widget styles.
+//!
+//! The palette mirrors `lib/src/theme/muji_theme.dart` so the native app keeps
+//! the same visual language: washi cream, sumi ink, muji red, 0.5px dividers,
+//! flat surfaces, no elevation.
+
+use iced::border;
+use iced::theme::palette::{self, Pair};
+use iced::widget::{button, container};
+use iced::{Background, Border, Color, Font, Shadow, Theme};
+use iced_code_editor::{theme as editor_theme, TokenColors};
+
+pub const WASHI_CREAM: Color = Color::from_rgb8(0xFA, 0xF8, 0xF5);
+pub const KRAFT_SAND: Color = Color::from_rgb8(0xF3, 0xEF, 0xE9);
+pub const SUMI_INK: Color = Color::from_rgb8(0x2D, 0x2D, 0x2D);
+pub const WOOD_ASH: Color = Color::from_rgb8(0x73, 0x72, 0x6F);
+pub const MUJI_RED: Color = Color::from_rgb8(0x7F, 0x00, 0x19);
+pub const MOSS_GREEN: Color = Color::from_rgb8(0x5A, 0x6B, 0x5C);
+pub const TERRACOTTA: Color = Color::from_rgb8(0xAC, 0x6B, 0x62);
+pub const DIVIDER_CLAY: Color = Color::from_rgb8(0xE8, 0xE5, 0xDF);
+pub const WHITE: Color = Color::from_rgb8(0xFF, 0xFF, 0xFF);
+pub const HINT: Color = Color::from_rgb8(0xC4, 0xC2, 0xBC);
+
+pub const RADIUS: f32 = 4.0;
+pub const HAIRLINE: f32 = 0.5;
+
+pub const SANS: Font = Font::with_name("Inter");
+pub const SANS_MEDIUM: Font = Font {
+    weight: iced::font::Weight::Medium,
+    ..SANS
+};
+pub const SANS_SEMIBOLD: Font = Font {
+    weight: iced::font::Weight::Semibold,
+    ..SANS
+};
+pub const MONO: Font = Font::with_name("JetBrains Mono");
+pub const MONO_MEDIUM: Font = Font {
+    weight: iced::font::Weight::Medium,
+    ..MONO
+};
+pub const MONO_BOLD: Font = Font {
+    weight: iced::font::Weight::Bold,
+    ..MONO
+};
+
+fn pair(color: Color, text: Color) -> Pair {
+    Pair { color, text }
+}
+
+/// Build the custom Muji Iced theme, including an explicit extended palette so
+/// `extended_palette()` (used by `iced_table` and iced-code-editor) resolves to
+/// the same tokens.
+pub fn muji() -> Theme {
+    let base_palette = iced::theme::Palette {
+        background: WASHI_CREAM,
+        text: SUMI_INK,
+        primary: MUJI_RED,
+        success: MOSS_GREEN,
+        warning: TERRACOTTA,
+        danger: TERRACOTTA,
+    };
+
+    Theme::custom_with_fn("Muji", base_palette, |p| {
+        let mut extended = palette::Extended::generate(p);
+
+        extended.background.base = pair(WHITE, SUMI_INK);
+        extended.background.weakest = pair(WASHI_CREAM, SUMI_INK);
+        extended.background.weaker = pair(WASHI_CREAM, SUMI_INK);
+        extended.background.weak = pair(WASHI_CREAM, SUMI_INK);
+        extended.background.neutral = pair(KRAFT_SAND, SUMI_INK);
+        extended.background.strong = pair(KRAFT_SAND, SUMI_INK);
+        extended.background.stronger = pair(DIVIDER_CLAY, SUMI_INK);
+        extended.background.strongest = pair(DIVIDER_CLAY, SUMI_INK);
+
+        extended
+    })
+}
+
+/// Editor style matching Muji (light card, kraft gutter, muted syntax).
+pub fn editor_style(theme: &Theme) -> editor_theme::Style {
+    let mut style = editor_theme::from_iced_theme(theme);
+    style.background = WHITE;
+    style.text_color = SUMI_INK;
+    style.gutter_background = KRAFT_SAND;
+    style.gutter_border = DIVIDER_CLAY;
+    style.line_number_color = WOOD_ASH;
+    style.scrollbar_background = WHITE;
+    style.scroller_color = DIVIDER_CLAY;
+    style.current_line_highlight = Color::from_rgba(0.498, 0.0, 0.098, 0.04);
+    style.whitespace_color = HINT;
+    style.indent_guide_color = Color::from_rgba(0.176, 0.176, 0.176, 0.10);
+    style.search_match_color = Color::from_rgba(0.5, 0.6, 0.3, 0.25);
+    style.search_match_current_color = Color::from_rgba(0.7, 0.3, 0.2, 0.35);
+    style.selection_color = Color::from_rgba(0.498, 0.0, 0.098, 0.14);
+    style.bracket_match_color = Color::from_rgba(0.176, 0.176, 0.176, 0.12);
+    style.ime_preedit_background_color = KRAFT_SAND;
+    style.syntax_theme_name = Some("InspiredGitHub");
+    style.token_colors = TokenColors {
+        string: Some(MOSS_GREEN),
+        number: Some(MUJI_RED),
+        literal: Some(TERRACOTTA),
+        comment: Some(WOOD_ASH),
+        punctuation: Some(WOOD_ASH),
+        key: Some(SUMI_INK),
+    };
+    style
+}
+
+// ---------------------------------------------------------------------------
+// Container styles
+// ---------------------------------------------------------------------------
+
+pub fn app_background(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WASHI_CREAM.into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
+pub fn sidebar_background(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
+pub fn card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn hairline_fill(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(DIVIDER_CLAY.into()),
+        ..Default::default()
+    }
+}
+
+pub fn badge(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(WOOD_ASH),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn blob_pill(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn error_card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(0xFB, 0xF3, 0xF1).into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: TERRACOTTA,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Button styles
+// ---------------------------------------------------------------------------
+
+fn no_shadow() -> Shadow {
+    Shadow::default()
+}
+
+pub fn primary_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Hovered => (Color::from_rgb8(0x66, 0x00, 0x14), WHITE),
+        button::Status::Pressed => (Color::from_rgb8(0x50, 0x00, 0x10), WHITE),
+        button::Status::Disabled => (DIVIDER_CLAY, WOOD_ASH),
+        button::Status::Active => (MUJI_RED, WHITE),
+    };
+
+    button::Style {
+        background: Some(Background::Color(background)),
+        text_color,
+        border: border::rounded(RADIUS),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn ghost_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Hovered => (Some(KRAFT_SAND.into()), SUMI_INK),
+        button::Status::Pressed => (Some(DIVIDER_CLAY.into()), SUMI_INK),
+        button::Status::Disabled => (None, HINT),
+        button::Status::Active => (None, WOOD_ASH),
+    };
+
+    button::Style {
+        background,
+        text_color,
+        border: border::rounded(RADIUS),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn tab_button(_theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    let (background, text_color) = if active {
+        (Some(WASHI_CREAM.into()), SUMI_INK)
+    } else {
+        match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                (Some(Color::from_rgba(1.0, 1.0, 1.0, 0.55).into()), SUMI_INK)
+            }
+            _ => (None, WOOD_ASH),
+        }
+    };
+
+    button::Style {
+        background,
+        text_color,
+        border: Border {
+            color: if active {
+                DIVIDER_CLAY
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if active { HAIRLINE } else { 0.0 },
+            radius: RADIUS.into(),
+        },
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn table_header_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let text_color = match status {
+        button::Status::Hovered | button::Status::Pressed => SUMI_INK,
+        _ => WOOD_ASH,
+    };
+
+    button::Style {
+        background: None,
+        text_color,
+        border: Border::default(),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn sidebar_item(_theme: &Theme, status: button::Status, selected: bool) -> button::Style {
+    let (background, text_color) = if selected {
+        (Some(WHITE.into()), SUMI_INK)
+    } else {
+        match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                (Some(Color::from_rgba(1.0, 1.0, 1.0, 0.5).into()), SUMI_INK)
+            }
+            _ => (None, SUMI_INK),
+        }
+    };
+
+    button::Style {
+        background,
+        text_color,
+        border: Border::default(),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
