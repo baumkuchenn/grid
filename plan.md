@@ -1,0 +1,633 @@
+# Grid Native Migration Plan
+
+**Status:** Planning — Phase 0 not started
+**Last updated:** 2026-12-20
+**Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
+**Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
+**Shipping app:** the Flutter app (`lib/`, `rust/`, `rust_builder/`) remains the source of truth until the Phase 7 cutover.
+
+---
+
+## How to use this file
+
+This file is the handoff document between sessions. Start here, not from memory.
+
+1. Read **Current status** and **Next action** below.
+2. Check the branch and working tree: `git status`, `git log --oneline -5`, `git branch --show-current`.
+3. Work only on the current phase until its gate passes. Do not jump ahead.
+4. Before stopping, update:
+   - the status board and the phase checkboxes,
+   - **Current status** / **Next action**,
+   - the **Decision log** if a decision changed,
+   - the **Progress log** with date, what changed, and what is next,
+   - the **Measurements** table after every spike or release build.
+5. If a phase is blocked, mark it `[!]`, write the blocker, and record what was tried.
+6. Update `AGENTS.md` whenever paths, commands, or phase status change.
+7. Do not delete Flutter/FRB code until Phase 7 is complete.
+
+**Status legend**
+
+- `[ ]` todo
+- `[~]` in progress
+- `[x]` done
+- `[!]` blocked
+- `[-]` dropped or deferred (write why)
+
+---
+
+## Current status
+
+| Item | Value |
+|---|---|
+| Current phase | Phase 0 — Spike (not started) |
+| Branch | `main` (create `migration/iced` for native work) |
+| Native workspace | `native/` — does not exist yet |
+| Flutter app | Still the shipping app; do not delete |
+| Last decision | Iced is the primary target; egui is the fallback (D1/D2) |
+| Blockers | None |
+| Open gate | Phase 0 visual/performance gate |
+
+**Next action:** create the `migration/iced` branch (or a worktree), scaffold the `native/` Cargo workspace, and build the Phase 0 Iced spike described below. Record the measurements and the go/no-go decision in this file.
+
+---
+
+## 1. Why migrate
+
+The current app is Flutter desktop + a small Rust `sqlx` core bridged with `flutter_rust_bridge`. The Rust core is not the problem; the Flutter engine is. Flutter ships its own renderer/engine, so the app carries a fixed cost in bundle size, idle memory, and cold start that cannot be optimized away.
+
+Current baseline (estimated; measure the actual release build in Phase 0):
+
+| Metric | Flutter (release, estimate) | Target (Iced) |
+|---|---|---|
+| App bundle | 40–60 MB | **< 25 MB**, stretch < 20 MB |
+| Idle RAM | 120–200 MB | **< 120 MB**, stretch < 100 MB |
+| Cold start | 0.5–1 s | **< 400 ms**, stretch < 300 ms |
+| Process model | Flutter engine + Dart isolate + Rust lib | One native process |
+| Runtime deps | Flutter engine, Impeller/Skia | OS graphics stack (Metal/D3D/Vulkan/OpenGL) |
+
+Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of Rust API (`rust/src/api/simple.rs`), plus generated FRB glue (~1,200 lines Dart + generated Rust). This is small enough to migrate now; waiting until the Flutter codebase is 20k+ lines makes it much more expensive.
+
+### Goals
+
+- Native Rust process, no WebView and no bundled UI engine.
+- Muji visual language preserved: washi cream, sumi ink, muji red, 0.5px dividers, flat surfaces, no shadows/blur, uppercase monospace labels.
+- Keyboard-first workflow and instant-feeling startup.
+- Same core features on macOS, Windows, and Linux.
+- Keep the MySQL SQL behavior and escaping rules exactly compatible with the current app.
+
+### Non-goals for v1
+
+- Multi-database support (Postgres/SQLite), SSH tunneling, mobile, web, plugin system.
+- Pixel-identical port of Flutter widgets. Preserve the design language, not the implementation.
+- Infinite scrolling / result streaming for the table browser. Keep 50 rows/page parity first.
+- Rewriting the product's feature set. Migration is a port plus targeted UX improvements.
+
+---
+
+## 2. Decision log
+
+| ID | Decision | Rationale | Status |
+|---|---|---|---|
+| D1 | Use **Iced** as the primary UI framework | Declarative, retained `view`/`Message`/`update` model closest to Flutter; custom-rendered theme; MIT; cross-platform; `iced_table`, `iced-code-editor`, `iced_aw` cover the data-dense parts | Accepted |
+| D2 | Fall back to **egui** if the Phase 0 gate fails | egui has the most mature table/editor crates and the lowest footprint; `grid-core` stays UI-agnostic so the fallback is cheap | Accepted as contingency |
+| D3 | Keep the Flutter app until parity; build the new app in `native/` | Avoids a broken main branch and allows side-by-side comparison | Accepted |
+| D4 | MySQL only for v1 | Matches current product; do not add a `DatabaseDriver` abstraction until a second DB is real | Accepted |
+| D5 | Keep 50 rows/page for the table browser | Parity with current app; bounded memory; `iced_table` is not virtualized | Accepted |
+| D6 | Use a typed `CellValue` enum, not `Vec<Vec<String>>` | Fewer allocations, correct alignment, copy/export, type-aware editing | Accepted |
+| D7 | Store passwords in the OS keyring, not JSON | Closes the plaintext-credentials debt; use `keyring` (Keychain / Credential Manager / Secret Service) | Accepted |
+| D8 | Choose the Iced renderer explicitly (`wgpu` vs `tiny-skia`) during Phase 0 | wgpu is the GPU path; tiny-skia may reduce binary size. Do not rely on default features | Open |
+| D9 | No native menu bar in v1; use an in-window menu | Iced has no first-class native menu bar; `muda` integration is extra work. Revisit after parity | Accepted |
+| D10 | MIT/Apache-2.0 crates only | Keeps the project MIT. Do not use `iced_table2` (GPL-3.0); Slint is rejected for the same reason | Accepted |
+| D11 | Keep the current SQL semantics and escaping | Existing Dart tests encode the behavior; port them to Rust | Accepted |
+| D12 | New config path via `directories`; import old `~/.grid_connections.json` once | Old file contains plaintext passwords; migrate to keyring, then rewrite/back up | Accepted |
+| D13 | Keep docs to `README.md`, `AGENTS.md`, `plan.md` until Phase 0; defer `design.md` | Avoid duplicated tokens and stale docs; theme tokens will live in `grid-app/src/theme.rs` as the source of truth. Revisit after Phase 0 if shared visual docs are needed | Accepted |
+
+### Rejected options (short)
+
+- **Flutter (stay):** cannot meet the bundle/RAM targets; engine cost is structural.
+- **Tauri 2 + web UI:** easiest visual port, much smaller than Flutter, but WebView RAM is close to Flutter and it is not Rust-native UI.
+- **Slint:** good declarative model, but GPLv3/royalty-free/commercial licensing and more custom grid work.
+- **GPUI:** macOS-first and unstable API; fails the three-platform requirement.
+- **Freya/Dioxus native:** 0.x maturity; too risky for a database client.
+- **SwiftUI/AppKit:** excellent macOS result, but Windows/Linux become separate projects.
+
+---
+
+## 3. Target architecture
+
+```text
+native/                          # Cargo workspace (created in Phase 0)
+├─ Cargo.toml                    # [workspace] members = crates/*
+├─ crates/
+│  ├─ grid-core/                 # no UI dependencies
+│  │  ├─ src/lib.rs
+│  │  ├─ src/connection.rs       # profiles, pool manager, test/heartbeat
+│  │  ├─ src/schema.rs           # databases, tables, columns, indexes
+│  │  ├─ src/query.rs            # arbitrary SQL, affected rows, elapsed
+│  │  ├─ src/table.rs            # page query + count + mutations
+│  │  ├─ src/sql/                # identifier, filters, page SQL, export SQL
+│  │  ├─ src/value.rs            # CellValue, ColumnMeta, decoding
+│  │  └─ src/error.rs            # typed errors
+│  └─ grid-app/                  # Iced UI only
+│     ├─ src/main.rs
+│     ├─ src/app.rs              # GridApp, Screen, Message, update, view
+│     ├─ src/theme.rs            # Muji palette, typography, widget styles
+│     ├─ src/state/              # connections, workspace, tabs, table, query
+│     └─ src/ui/                 # sidebar, tab bar, grid, editor, dialogs
+└─ assets/                       # fonts, icons (subset)
+```
+
+Data flow:
+
+```text
+Iced view  ──Message──▶  update()  ──Task::perform──▶  grid-core (async sqlx)
+   ▲                                                         │
+   └──────────────── state mutation ◀── result ──────────────┘
+```
+
+Rules:
+
+- `grid-core` must not depend on `iced`, `egui`, or any UI crate. This is what makes the egui fallback cheap.
+- The UI must not build SQL inline. All SQL builders live in `grid-core::sql` and are unit-tested.
+- Every async request gets a monotonically increasing `request_id` per tab. Discard stale results (important for fast filter/pagination changes).
+- Never block the UI thread. Use Iced `Task::perform` with the `tokio` feature; if cancellation/streaming requires it, add a dedicated Tokio runtime and a channel bridge behind a `Subscription`.
+- Keep MySQL connection pools in `grid-core` (`ConnectionManager`), keyed by profile id + database. Close pools when a connection is removed.
+
+### Core types (sketch)
+
+```rust
+pub struct ConnectionProfile {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub database: Option<String>,
+    // password is fetched from the keyring at connect time; never stored here
+}
+
+pub enum CellValue {
+    Null,
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Decimal(String),
+    Text(String),
+    Bytes(Vec<u8>),
+    Date(String),
+    DateTime(String),
+    Time(String),
+    Json(String),
+    Unknown(String),
+}
+
+pub struct ColumnMeta { pub name: String, pub type_name: String }
+
+pub struct QueryResult {
+    pub columns: Vec<ColumnMeta>,
+    pub rows: Vec<Vec<CellValue>>,
+    pub affected_rows: u64,
+    pub elapsed: std::time::Duration,
+}
+
+pub struct TablePage { pub result: QueryResult, pub total_rows: i64 }
+
+pub struct PageRequest {
+    pub database: String,
+    pub table: String,
+    pub offset: i64,
+    pub limit: i64,
+    pub sort: Option<SortSpec>,
+    pub filters: Vec<TableFilter>,
+}
+```
+
+Prefer `sqlx::mysql::MySqlConnectOptions` over string-concatenated URLs. The current Dart URL builder does not percent-encode credentials; the native app should not inherit that bug.
+
+### State model (sketch)
+
+```text
+GridApp
+├─ screen: Connections | Workspace
+├─ connections: ConnectionsState
+├─ workspace: Option<WorkspaceState>
+├─ toast: Option<Toast>
+└─ theme: Light | Dark
+
+WorkspaceState
+├─ profile, schema: SchemaState, health: ConnectionHealth
+├─ tabs: Vec<Tab>, active_tab: Option<TabId>
+└─ Tab::Table(TableTabState) | Tab::Query(QueryTabState)
+
+TableTabState
+├─ page: PageRequest state (offset, sort, filters)
+├─ result: Option<TablePage>, loading, error
+├─ selection, editing_cell, request_id
+└─ schema_inspector: Option<...>
+```
+
+---
+
+## 4. UI blueprint
+
+| Current Flutter | Native (Iced) approach | Phase |
+|---|---|---|
+| `MujiTheme` (`lib/src/theme/muji_theme.dart`) | `grid-app/src/theme.rs`: `Theme::custom` + per-widget `Catalog` styles; same palette/tokens | 0 |
+| Connections page + form | Iced `Screen::Connections`; list + form; modal confirm | 2 |
+| Workspace page shell | `Screen::Workspace`: sidebar + tab bar + content + status bar | 3 |
+| Schema sidebar (databases/tables) | Custom collapsible list inside `Scrollable`; loading/error states | 3 |
+| Tab bar | Custom tab strip with close buttons; keyboard switching | 3 |
+| Table browser (`TableDataView`) | `iced_table` 50-row page; toolbar + filter bar + pagination | 4 |
+| Inline edit cell (`InlineEditCell`) | Cell renders `text_input` while editing; Enter commit, Esc cancel, Tab next | 5 |
+| Schema inspector modal | `iced_aw::Modal` or `Stack` overlay; `DESCRIBE` + `SHOW INDEX` | 4 |
+| Query editor (`QueryEditorView`) | `iced-code-editor` (SQL highlight, line numbers); Cmd/Ctrl+Enter | 6 |
+| Dialogs (`WorkspaceDialogs`) | `iced_aw::Modal` + custom form widgets; confirm destructive actions | 2/5 |
+| File save dialog (`file_picker`) | `rfd::AsyncFileDialog` for filter SQL export | 4 |
+| Window maximize (`MainFlutterWindow.swift` / `win32_window.cpp`) | `iced::window::Settings { maximized: true, .. }` | 3 |
+| Native app menu | In-window menu v1; `muda` later if needed | 7 |
+
+### Design tokens (from `muji_theme.dart`)
+
+| Token | Value | Use |
+|---|---|---|
+| Washi cream | `#FAF8F5` | App background |
+| Kraft sand | `#F3EFE9` | Secondary surfaces |
+| Sumi ink | `#2D2D2D` | Primary text |
+| Wood ash | `#73726F` | Secondary text/labels |
+| Muji red | `#7F0019` | Primary action/focus |
+| Moss green | `#5A6B5C` | Success/positive |
+| Terracotta | `#AC6B62` | Error/destructive |
+| Divider clay | `#E8E5DF` | 0.5–1px borders/dividers |
+
+Rules: 4px radius, no elevation/shadows, no blur, generous whitespace, uppercase monospace section labels, tabular numbers right-aligned, NULL dimmed, long text truncated with tooltip.
+
+Fonts: **Inter** for UI, **JetBrains Mono** for SQL/grid labels. Subset fonts (Latin + needed punctuation) to control size; plan a system-font fallback for CJK/emoji data.
+
+### Keyboard shortcuts (parity + small additions)
+
+| Shortcut | Action |
+|---|---|
+| `/` | Focus schema/search |
+| Cmd/Ctrl+F | Focus filter |
+| Cmd/Ctrl+B | Toggle sidebar |
+| Cmd/Ctrl+R | Refresh current view |
+| Cmd/Ctrl+Enter | Run query |
+| Cmd/Ctrl+T | New query tab |
+| Cmd/Ctrl+W | Close active tab |
+| Cmd/Ctrl+K | Command palette (optional, Phase 7) |
+| Enter / double-click | Edit cell |
+| Esc | Cancel edit/close overlay |
+| Tab / Shift+Tab | Next/previous cell while editing |
+| Cmd/Ctrl+C | Copy selected cell/row as TSV |
+
+---
+
+## 5. Crate stack
+
+Versions verified on 2026-12-20. Pin them in `native/Cargo.toml` and commit `Cargo.lock`.
+
+| Need | Crate | Version | Notes |
+|---|---|---|---|
+| UI | `iced` | 0.14 | Enable `tokio`, `highlighter`, `advanced`; choose `wgpu` or `tiny-skia` explicitly |
+| Table | `iced_table` | 0.14 | Simple table, resizable columns, header sync; not virtualized |
+| SQL editor | `iced-code-editor` | 0.8 | Syntax highlighting, line numbers, search/replace; MIT |
+| Extra widgets | `iced_aw` | 0.14 | Modal, tabs, number input, etc. |
+| Icons | `iced_fonts` | 0.3 | Feature-gated icon fonts; or inline SVG |
+| File dialogs | `rfd` | 0.18 | Async dialogs |
+| Keychain | `keyring` | 4.2 | macOS/Windows/Linux secret stores |
+| Config paths | `directories` | latest | Platform config dir |
+| DB | `sqlx` | 0.8 | MySQL, `runtime-tokio`, `tls-native-tls`, `chrono`, `bigdecimal`, `json` |
+| Async | `tokio` | 1.x | `sync`, `time`, `rt-multi-thread` |
+| Cancellation | `tokio-util` | 0.7 | `CancellationToken` if needed |
+| Errors | `thiserror`, `anyhow` | latest | Typed core errors, context at app boundary |
+| Serialization | `serde`, `serde_json` | 1.x | Profiles/config |
+| Logging | `tracing`, `tracing-subscriber` | latest | File + stderr logs |
+| Packaging | `cargo-packager` | latest | `.dmg`, `.msi`/NSIS, `.deb`/AppImage |
+| Tests | built-in + `tempfile` | — | Keyring/config tests |
+
+Do **not** use `iced_table2` (GPL-3.0). `iced_grid` 0.1.0 exists but is too new; only consider it if 50-row `iced_table` fails the Phase 0 gate.
+
+---
+
+## 6. Phases
+
+### Phase 0 — Spike and framework gate
+
+**Status:** `[ ]` not started
+**Estimate:** 2–3 days
+**Goal:** prove that Iced can reproduce the Muji feel and hit the weight targets before committing to the full port.
+
+Tasks:
+
+- [x] Add a migration-in-progress notice to `README.md` while it still documents the shipping Flutter app (done 2026-12-20).
+- [ ] Create branch `migration/iced` from `main` (or a separate worktree). Do not delete Flutter files.
+- [ ] Scaffold `native/` workspace with `grid-core` and `grid-app`.
+- [ ] Build an Iced window with the Muji palette, Inter/JetBrains Mono, 4px radius, 0.5px dividers, no shadows.
+- [ ] Render a 50-row table with `iced_table`; resize columns; show header labels and sort indicator.
+- [ ] Add a SQL editor tab with `iced-code-editor`; verify highlighting, line numbers, Cmd/Ctrl+Enter.
+- [ ] Add a thin `grid-core` query function and display one real MySQL query result.
+- [ ] Build release on macOS; attempt `cargo check`/build for Windows/Linux in CI or a VM if available.
+- [ ] Measure and record: binary size, idle RSS after 10s, cold start (instrument `main` → first frame), scroll feel.
+- [ ] Compare `wgpu` vs `tiny-skia` if build time allows; pick one and record D8.
+- [ ] Gate review with the product owner: "Does it look/feel close enough to the current app?"
+
+**Gate (all must pass):**
+
+- Visual: Muji palette/typography/spacing recognizably the same; no "default egui/Iced dev tool" look.
+- Table: 50 rows usable, column resize works, no jank; inline-edit prototype feasible.
+- Editor: SQL highlighting + line numbers + run shortcut work.
+- Weight: **< 25 MB**, **< 120 MB idle**, **< 400 ms cold start** (stretch: 20 MB / 100 MB / 300 ms).
+- No platform blocker that would force a different framework.
+
+**If the gate fails:** invoke D2 and switch the UI to egui. Keep `grid-core` and the design tokens; redo only the UI shell. Record the failure reason and measurements in this file.
+
+---
+
+### Phase 1 — Core extraction
+
+**Status:** `[ ]` not started
+**Estimate:** 2–3 days
+**Goal:** move all database logic into a UI-agnostic `grid-core` crate with tests.
+
+Tasks:
+
+- [ ] Port `rust/src/api/simple.rs`: pool cache, test connection, schema overview, arbitrary query, table page, execute action, FK toggle.
+- [ ] Replace URL string concatenation with `MySqlConnectOptions`; keep the existing pool-per-URL/database behavior.
+- [ ] Define `ConnectionProfile`, `QueryResult`, `ColumnMeta`, `CellValue`, `TablePage`, `PageRequest`, `SortSpec`, `TableFilter`, `FilterOperator`, `CoreError`.
+- [ ] Implement `CellValue` decoding for MySQL: NULL, ints (signed/unsigned), float/double, decimal, text, JSON, date/datetime/timestamp, time, blob/binary, unknown fallback. Match current display semantics (`NULL`, `[BLOB]`, placeholders) until the UI formats them.
+- [ ] Port SQL builders from Dart:
+  - [ ] `lib/src/features/workspace/models/sql_identifier.dart` → `grid-core/src/sql/identifier.rs`
+  - [ ] `lib/src/features/workspace/models/table_filter.dart` → `filters.rs`
+  - [ ] `lib/src/features/workspace/models/table_page_sql.dart` → `table_page.rs`
+  - [ ] `lib/src/features/workspace/models/filter_sql_export.dart` → `export.rs`
+- [ ] Port the pure tests: `test/table_page_sql_test.dart`, `test/filter_sql_export_test.dart`; keep the same escaping expectations (`''`, doubled backticks, active-filter rules, trailing `;`).
+- [ ] Add integration tests behind an env var (e.g. `GRID_TEST_MYSQL_URL`) and `#[ignore]`; use a Docker MySQL 8 fixture.
+- [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets` clean.
+
+**Gate:** core has no UI dependency; SQL builder tests match Dart behavior; one integration test proves connect → schema → page → query → action against MySQL.
+
+---
+
+### Phase 2 — App shell, connections, credentials
+
+**Status:** `[ ]` not started
+**Estimate:** 3–4 days
+**Goal:** replace the connections page and app bootstrap.
+
+Tasks:
+
+- [ ] `GridApp` with `Screen::{Connections, Workspace}`, `Message`, `update`, `view`, `Task` wiring.
+- [ ] Theme module and font loading; app window settings (size, min size, title, maximize).
+- [ ] Connections list: add/edit/delete, name, host, port, user, password, optional database.
+- [ ] Test connection with loading/success/error states; reuse `ConnectionManager`.
+- [ ] Persist profiles via `directories` (JSON, **no password**).
+- [ ] Store/fetch passwords via `keyring`; handle "keyring unavailable" without writing plaintext.
+- [ ] One-time importer for `~/.grid_connections.json`: parse the old `mysql://user:pass@host:port` URL, create profiles, move secrets to keyring, back up the old file, rewrite without passwords. Confirm with the user before deleting anything.
+- [ ] Toasts/banners for errors; confirm dialog for delete.
+- [ ] Window starts at a usable size; macOS maximize behavior matches current app.
+
+**Gate:** create/edit/delete/test a connection, restart the app, reconnect without re-entering the password; no plaintext password in the new config; build on all three OS (or CI checks).
+
+---
+
+### Phase 3 — Workspace shell, schema, tabs, heartbeat
+
+**Status:** `[ ]` not started
+**Estimate:** 3–4 days
+**Goal:** reach the current workspace navigation parity.
+
+Tasks:
+
+- [ ] Workspace layout: sidebar, tab strip, content area, status bar.
+- [ ] Schema tree: databases expandable, tables listed; refresh; loading skeleton/error state.
+- [ ] Open table tab from sidebar; open query tab; close/switch tabs; active state; duplicate table tabs reuse the existing tab.
+- [ ] Connection heartbeat every 15s via `Subscription`; status indicator; reconnect action; cancel on workspace dispose.
+- [ ] Shortcuts `/`, Cmd/Ctrl+F, Cmd/Ctrl+B, Cmd/Ctrl+R; focus handling.
+- [ ] Empty states: no tabs, no tables, disconnected.
+- [ ] Request-id guard for schema loads and tab data.
+
+**Gate:** navigation feels equivalent to the Flutter workspace; heartbeat stops when leaving; no leaked tasks/pools.
+
+---
+
+### Phase 4 — Table browser
+
+**Status:** `[ ]` not started
+**Estimate:** 5–7 days
+**Goal:** parity with `TableDataView` minus mutations.
+
+Tasks:
+
+- [ ] `TableTabState`: page offset, page size 50, sort column/direction, filters, total rows, loading, error, request id.
+- [ ] `iced_table` rendering: header, resizable columns, row striping, NULL dimming, numeric right alignment, long-text truncation + tooltip, BLOB badge.
+- [ ] Pagination controls: prev/next, page indicator, total rows, refresh; disable while loading.
+- [ ] Server-side sort on header click; indicator; reset/clear.
+- [ ] Filter bar: per-column operator + value, multiple filters, debounce, clear all; operators exactly as `TableFilter.operators` (contains, not_contains, equals, not_equals, starts_with, ends_with, >, <, >=, <=, is_null, is_not_null).
+- [ ] Copy results as TSV; copy selected cell/row; keyboard shortcut.
+- [ ] Schema inspector modal: `DESCRIBE` + `SHOW INDEX` (or information_schema) in a read-only grid.
+- [ ] Filter SQL export: preview modal + save via `rfd`; filename from `buildSqlExportFileName` rules.
+- [ ] Loading/error/empty states; cancel in-flight page request when filters change.
+- [ ] Handle connection loss during a page load.
+
+**Gate:** table browser matches current behavior for 50-row pages, filters, sort, copy, inspector, and export; no UI freeze on slow queries.
+
+---
+
+### Phase 5 — Editing and CRUD
+
+**Status:** `[ ]` not started
+**Estimate:** 4–5 days
+**Goal:** parity with add/delete/inline edit and database/table actions.
+
+Tasks:
+
+- [ ] Add row: replicate `_addNewRow` semantics (inspect `TableDataView` first; likely `INSERT` with defaults) and refresh.
+- [ ] Delete selected rows with confirmation; FK-check toggle where current app uses it.
+- [ ] Inline edit: click/Enter to edit, type-aware input, Enter commit, Esc cancel, Tab next; update via primary key or full row match (document the chosen strategy).
+- [ ] Handle optimistic update vs refetch; show error and keep the editor open on failure.
+- [ ] Database CRUD: create, rename (migrate tables), drop; confirm destructive actions.
+- [ ] Table CRUD: create, clone (structure/data), truncate, drop; FK toggle where applicable.
+- [ ] SQL identifier/value escaping tests for every mutation path.
+- [ ] Refresh schema after DDL; close tabs for dropped tables.
+
+**Gate:** all current mutation paths work; destructive actions require confirmation; no SQL injection via identifiers/values; tests cover escaping.
+
+---
+
+### Phase 6 — Query editor
+
+**Status:** `[ ]` not started
+**Estimate:** 3–4 days
+**Goal:** replace `QueryEditorView`.
+
+Tasks:
+
+- [ ] Query tab with `iced-code-editor`; SQL syntax highlighting; line numbers; monospace.
+- [ ] Run (button + Cmd/Ctrl+Enter), cancel while running, elapsed time + row count.
+- [ ] Result grid reuses the table component (read-only); error panel with MySQL message.
+- [ ] Keep full-result behavior parity (no silent LIMIT); add a warning/confirmation for very large results only if the product owner agrees.
+- [ ] In-memory query history per session (optional persist later).
+- [ ] Handle DDL/DML results (affected rows, no columns).
+- [ ] Focus management: editor vs grid; shortcuts don't fire while typing.
+
+**Gate:** arbitrary SELECT/DDL works; errors are readable; results render; no accidental limits.
+
+---
+
+### Phase 7 — Polish, packaging, cutover
+
+**Status:** `[ ]` not started
+**Estimate:** 4–5 days
+**Goal:** ship the native app and retire the Flutter app.
+
+Tasks:
+
+- [ ] Dark mode (if approved), theme persistence.
+- [ ] Window state persistence, min size, launch maximize, about dialog.
+- [ ] In-window menu (File/Edit/View/Help); optional `muda` native menu if time allows.
+- [ ] App icons, bundle identifiers, version metadata.
+- [ ] `cargo-packager` config: macOS `.dmg`, Windows `.msi`/NSIS, Linux `.deb`/AppImage.
+- [ ] CI matrix: fmt, clippy, test, build on macOS/Windows/Linux; release artifacts; signing/notarization docs (secrets not committed).
+- [ ] Performance pass: profile startup, first frame, table scroll; record numbers.
+- [ ] Final QA matrix (see §8) on all three OS.
+- [ ] Rewrite `README.md` for the native app (remove the migration notice; add build, run, screenshots, architecture).
+- [ ] Rewrite `AGENTS.md` for the native-only repo; remove legacy Flutter instructions.
+- [ ] Move `native/` contents to the repo root (or document the new root); remove `lib/`, `rust/`, `rust_builder/`, `android/`, `ios/`, `web/`, `macos/`, `windows/`, `linux/` Flutter shells, `pubspec*`, `analysis_options.yaml`, FRB config.
+- [ ] Tag/archive the last Flutter release; keep it recoverable in git history.
+- [ ] Mark this plan **DONE** and update the progress log.
+
+**Gate:** fresh clone builds on all three OS; installers produced; app meets KPI targets; no Flutter/FRB references remain; docs match reality.
+
+---
+
+## 7. Feature parity checklist
+
+| Feature | Current source | Native target | Phase | Status |
+|---|---|---|---|---|
+| App bootstrap | `lib/main.dart` | `grid-app/src/main.rs` | 2 | `[ ]` |
+| Connections CRUD | `connections_page.dart`, `create_connection_page.dart` | `ui/connections.rs` | 2 | `[ ]` |
+| Saved connections | `ConnectionStorage` (plaintext JSON) | `directories` JSON + keyring | 2 | `[ ]` |
+| Test connection | `test_mysql_connection` | `ConnectionManager::test` | 2 | `[ ]` |
+| Schema overview | `get_mysql_schema_overview` | `grid-core::schema` | 1/3 | `[ ]` |
+| Workspace shell | `workspace_page.dart` | `ui/workspace.rs` | 3 | `[ ]` |
+| Schema sidebar | `workspace_sidebar.dart` | `ui/sidebar.rs` | 3 | `[ ]` |
+| Tabs | `workspace_tabs_bar.dart` | `ui/tabs.rs` | 3 | `[ ]` |
+| Heartbeat 15s | `WorkspaceController` timer | `Subscription` | 3 | `[ ]` |
+| Table page 50 rows | `TableDataView` + `runMysqlTablePage` | `grid-core::table` + `iced_table` | 4 | `[ ]` |
+| Sort | `buildTablePageOrderByClause` | `sql/table_page.rs` | 4 | `[ ]` |
+| Multi-filter | `TableFilter`, `_TableFilterBar` | `sql/filters.rs` + `ui/filter_bar.rs` | 4 | `[ ]` |
+| Filter SQL export | `buildFilteredSelectSql`, `buildSqlExportFileName` | `sql/export.rs` + `rfd` | 4 | `[ ]` |
+| Copy results | `_copyResultsToClipboard` | `ui/table.rs` | 4 | `[ ]` |
+| Schema inspector | `_SchemaInspectorDialog` | `ui/schema_inspector.rs` | 4 | `[ ]` |
+| Add row | `_addNewRow` | `grid-core::table::insert` | 5 | `[ ]` |
+| Delete rows | `_deleteSelectedRows` | `grid-core::table::delete` | 5 | `[ ]` |
+| Inline edit | `InlineEditCell` | `ui/table.rs` editor cell | 5 | `[ ]` |
+| DB create/rename/drop | `WorkspaceController` + `DatabaseService` | `grid-core::schema` + dialogs | 5 | `[ ]` |
+| Table create/clone/truncate/drop | same | `grid-core::schema` + dialogs | 5 | `[ ]` |
+| FK toggle | `execute_mysql_action` | `grid-core::execute` | 5 | `[ ]` |
+| Query editor | `QueryEditorView` | `iced-code-editor` | 6 | `[ ]` |
+| Window maximize | native runner tweaks | `window::Settings` | 3 | `[ ]` |
+| Muji theme | `muji_theme.dart` | `theme.rs` | 0/2 | `[ ]` |
+| Shortcuts | `CallbackShortcuts` | `subscription` | 3/7 | `[ ]` |
+| Dark mode | none | optional | 7 | `[ ]` |
+| Packaging | Flutter build | `cargo-packager` | 7 | `[ ]` |
+
+---
+
+## 8. Testing strategy
+
+- **Core unit tests:** SQL builders, identifier quoting, filter escaping, active-filter rules, export filename, cell formatting. Port the Dart tests listed in Phase 1.
+- **Core integration tests:** MySQL 8 via Docker; `GRID_TEST_MYSQL_URL` env var; `#[ignore]` so `cargo test` stays fast. Cover connect, schema, page, count, sort, filters, mutations, FK toggle.
+- **UI tests:** Iced `tester` feature for critical flows (optional; do not block parity on it).
+- **Manual QA matrix:** macOS (Apple Silicon + Intel if available), Windows 10/11, Linux (Wayland + X11); MySQL 8; empty DB, 10k-row table, 20 columns, NULL/JSON/BLOB/date/decimal, long text, CJK/emoji, connection loss, slow query, cancel.
+- **Regression fixtures:** keep a small SQL fixture for integration tests; never point tests at a production database.
+- **No plaintext secrets in tests or fixtures.**
+
+Commands (once `native/` exists):
+
+```bash
+cd native
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+GRID_TEST_MYSQL_URL='mysql://root:root@127.0.0.1:3306/grid_test' \
+  cargo test -p grid-core -- --ignored
+cargo run -p grid-app
+cargo build --release -p grid-app
+```
+
+---
+
+## 9. Performance measurements
+
+Measure on a release build, on the same machine, with a fixed database fixture. Do not compare debug builds.
+
+| Metric | How | Flutter baseline | Iced Phase 0 | Iced final |
+|---|---|---|---|---|
+| Binary/app size | `du -sh` on the binary and packaged app | measure | `[ ]` | `[ ]` |
+| Idle RSS | open app, wait 10s, `ps -o rss= -p $(pgrep -f grid-app)` | measure | `[ ]` | `[ ]` |
+| Cold start | instrument `main` → first rendered frame; log elapsed | measure | `[ ]` | `[ ]` |
+| Table scroll | 50-row page, 20 columns; visual + frame log | measure | `[ ]` | `[ ]` |
+| Query latency | local MySQL, `SELECT 1`; log in core | measure | `[ ]` | `[ ]` |
+| Memory after 10 pages | navigate pages, wait, measure RSS | measure | `[ ]` | `[ ]` |
+
+Record platform-specific numbers in this table or a new section when available.
+
+---
+
+## 10. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Iced table/editor not polished enough | Visual/UX gap | Phase 0 gate; fallback to egui (D2) |
+| `iced_table` not virtualized | Large page sizes slow | Keep 50 rows/page (D5); paginate; custom grid only if needed |
+| Text rendering/typography below Flutter | "Not modern" perception | Custom fonts, spacing, theme; evaluate in Phase 0 |
+| IME/accessibility limitations | Some users blocked | Test early; document; revisit if target users need it |
+| CJK/emoji data renders as tofu | Broken data display | System-font fallback or subset fallback font; test with CJK fixture |
+| Iced API churn | Upgrade breakage | Pin versions + `Cargo.lock`; upgrade deliberately |
+| Async race/stale results | Wrong page/filter shown | Per-tab request ids; discard stale responses |
+| Keyring unavailable (Linux) | Cannot save passwords | Clear error; allow session-only password; never fall back to plaintext silently |
+| Packaging/signing overhead | Delayed release | Start CI/packaging early; document Apple/Windows signing needs |
+| Scope creep during port | Migration never finishes | Feature freeze; parity first; new ideas go to a backlog |
+| Plaintext credential migration bug | Secret loss/leak | Back up old file; dry-run import; never log passwords; confirm before rewrite |
+
+---
+
+## 11. Open questions
+
+- [ ] Final framework after Phase 0: Iced vs egui (D2).
+- [ ] Renderer: `wgpu` vs `tiny-skia` (D8).
+- [ ] Minimum OS versions and CPU architectures (Intel Mac? Windows 10? Linux glibc baseline?).
+- [ ] App bundle identifier, signing accounts, notarization ownership.
+- [ ] Dark mode in v1 or after parity?
+- [ ] Native menu bar needed for macOS, or is the in-window menu enough?
+- [ ] Query result cap/streaming for huge ad-hoc queries (current behavior is full result).
+- [ ] Should tabs/window layout persist across restarts?
+- [ ] Keep the name "Grid" and the existing icon?
+- [ ] SSH tunneling and multi-DB timelines (not v1, but affects core API shape).
+
+---
+
+## 12. Progress log
+
+| Date | Session | What changed | Next |
+|---|---|---|---|
+| 2026-12-20 | Planning | Migration plan created and `AGENTS.md` updated; Iced chosen (D1) with egui fallback (D2); `grid-core`/`native/` architecture defined | Phase 0: branch + spike |
+| 2026-12-20 | Documentation | Added migration notice to `README.md`; recorded docs scope (D13, no `design.md` yet); tracked README notice under Phase 0 and clarified the Phase 7 rewrite | Phase 0: branch + spike |
+
+Add a row for every work session. Keep it short: date, scope, result, next action.
+
+---
+
+## 13. Session handoff checklist
+
+Before ending a session:
+
+- [ ] `plan.md` status board updated.
+- [ ] Current phase checkboxes updated (`[ ]` → `[~]` → `[x]`).
+- [ ] **Current status** and **Next action** updated.
+- [ ] Decisions/measurements recorded.
+- [ ] `AGENTS.md` updated if commands/paths/status changed.
+- [ ] No Flutter/FRB files deleted before Phase 7.
+- [ ] `git status` reviewed; no build artifacts or secrets staged.
+- [ ] If blocked: phase marked `[!]`, blocker written, options listed.

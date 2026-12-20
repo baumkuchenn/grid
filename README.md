@@ -4,6 +4,8 @@ Grid is a minimalist, high-performance database manager built with Flutter and R
 
 By leveraging Rust for the native core engine layer (`sqlx`) and Flutter Desktop for the reactive interface, Grid achieves zero-latency data streaming and an incredibly light memory footprint compared to traditional Electron-based database utilities.
 
+> **Migration in progress:** The shipping app is still built with Flutter and Rust. A Rust-native rewrite using Iced is being built under `native/` (not yet available). See [`plan.md`](plan.md) for status and roadmap.
+
 <p align="center">
   <img src="assets/connections.png" width="48%" alt="Grid Connections Page" />
   <img src="assets/workspaces.png" width="48%" alt="Grid Workspace Page" />
