@@ -16,7 +16,7 @@ pub static PROCESS_START: OnceLock<Instant> = OnceLock::new();
 static FIRST_VIEW_LOGGED: AtomicBool = AtomicBool::new(false);
 static FIRST_REDRAW_SEEN: AtomicBool = AtomicBool::new(false);
 
-const DEFAULT_SQL: &str = "-- Grid query editor · Cmd/Ctrl+Enter to run\n\
+const DEFAULT_SQL: &str = "-- Cmd/Ctrl+Enter to run the query\n\
 SELECT\n\
     id,\n\
     order_no,\n\
@@ -184,6 +184,10 @@ impl GridApp {
         match message {
             Message::BootLoaded(data) => {
                 self.server_version = data.version;
+                // Fonts are registered by iced after `GridApp::new`, so re-measure
+                // the editor now that the bundled JetBrains Mono is loaded.
+                self.editor.set_font(theme::MONO);
+                self.editor.set_font_size(13.0, true);
                 self.query_running = false;
                 match &data.result {
                     Ok(result) => tracing::info!(

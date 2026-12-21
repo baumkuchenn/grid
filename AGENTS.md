@@ -2,7 +2,7 @@
 
 ## Migration status (read first)
 - **The shipping app is still Flutter.** Do not delete `lib/`, `rust/`, `rust_builder/`, or the Flutter platform folders until Phase 7 of [`plan.md`](plan.md) is complete.
-- **Migration target:** Rust-native desktop app using **Iced** (fallback: egui per `plan.md` D2), in the `native/` Cargo workspace, for macOS, Windows, and Linux. Phase 0 technical gate passed (wgpu renderer); product-owner visual review is the remaining Phase 0 gate.
+- **Migration target:** Rust-native desktop app using **Iced** (fallback: egui per `plan.md` D2), in the `native/` Cargo workspace, for macOS, Windows, and Linux. Phase 0 is complete (wgpu renderer selected, visual gate passed); start Phase 1 next.
 - **Tracker:** [`plan.md`](plan.md). Read its **Current status** and **Next action** before doing migration work; update the checkboxes, decision log, measurements, and progress log when you stop.
 - **Scope rule:** while migrating, the Flutter app only gets critical fixes. New features go to the Iced app unless `plan.md` says otherwise.
 - **Do not mix:** FRB regeneration belongs to the Flutter app. Native work must not edit `lib/src/rust/**` or `rust/src/frb_generated.rs`.

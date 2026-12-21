@@ -1,7 +1,7 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 0 technical gate passed (Iced + wgpu); product-owner visual review open
-**Last updated:** 2026-12-20
+**Status:** In progress — Phase 0 complete (Iced + wgpu gate passed); ready for Phase 1
+**Last updated:** 2026-12-21
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
 **Shipping app:** the Flutter app (`lib/`, `rust/`, `rust_builder/`) remains the source of truth until the Phase 7 cutover.
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 0 — Spike (`[~]` technical gate passed; product-owner review open) |
+| Current phase | Phase 0 — Spike (`[x]` complete; Iced + wgpu selected) |
 | Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — Iced spike compiles, release built, MySQL query verified |
+| Native workspace | `native/` — Iced spike compiles, release built, MySQL query verified, visual review passed |
 | Flutter app | Still the shipping app; do not delete |
 | Last decision | D8: default renderer is `wgpu`; `tiny-skia` available behind `renderer-tiny-skia` feature |
-| Blockers | None (waiting on product-owner visual/feel sign-off) |
-| Open gate | Phase 0 product-owner review: "Does it look/feel close enough?" |
+| Blockers | None |
+| Open gate | None — Phase 0 closed 2026-12-21 |
 
-**Next action:** product owner reviews `cd native && cargo run -p grid-app` on macOS (table tab, 20-column/50-row fixture, resize/sort; query tab `query.sql`, Cmd/Ctrl+Enter). If approved, mark Phase 0 `[x]` and start Phase 1 (core extraction + SQL builder tests). Re-measure scroll feel and, when available, cross-platform builds in CI.
+**Next action:** start Phase 1 — extract `grid-core` APIs and port the Dart SQL builders/escaping tests to Rust (`quoteMysqlIdentifier`, filters, table page SQL, export SQL), then add ignored MySQL integration tests. Defer Windows/Linux build verification to CI when available.
 
 ---
 
@@ -314,7 +314,7 @@ Do **not** use `iced_table2` (GPL-3.0). `iced_grid` 0.1.0 exists but is too new;
 
 ### Phase 0 — Spike and framework gate
 
-**Status:** `[~]` technical gate passed; product-owner visual review open
+**Status:** `[x]` complete 2026-12-21
 **Estimate:** 2–3 days
 **Goal:** prove that Iced can reproduce the Muji feel and hit the weight targets before committing to the full port.
 
@@ -327,10 +327,10 @@ Tasks:
 - [x] Render a 50-row table with `iced_table`; resize columns; show header labels and sort indicator.
 - [x] Add a SQL editor tab with `iced-code-editor`; verify highlighting, line numbers, Cmd/Ctrl+Enter.
 - [x] Add a thin `grid-core` query function and display one real MySQL query result.
-- [~] Build release on macOS; attempt `cargo check`/build for Windows/Linux in CI or a VM if available (macOS done; no Windows/Linux toolchain or CI available locally).
-- [~] Measure and record: binary size, idle RSS after 10s, cold start (instrument `main` → first frame), scroll feel (numbers recorded; scroll feel needs manual review because screen capture/UI automation is unavailable in this environment).
+- [x] Build release on macOS; attempt `cargo check`/build for Windows/Linux in CI or a VM if available (macOS done 2026-12-20; no Windows/Linux toolchain or CI available locally — deferred to CI).
+- [x] Measure and record: binary size, idle RSS after 10s, cold start (instrument `main` → first frame), scroll feel (measured and visually reviewed on macOS 2026-12-21).
 - [x] Compare `wgpu` vs `tiny-skia` if build time allows; pick one and record D8.
-- [ ] Gate review with the product owner: "Does it look/feel close enough to the current app?"
+- [x] Gate review with the product owner: "Does it look/feel close enough to the current app?" — reviewed table and query tabs via screenshots 2026-12-21; Muji palette/typography, monospace editor alignment, and table styling approved to close Phase 0.
 
 **Gate (all must pass):**
 
@@ -568,11 +568,11 @@ Measure on a release build, on the same machine, with a fixed database fixture. 
 | Binary/app size | `stat -f%z` on release binary (macOS arm64) | not measured (estimate 40–60 MB) | **15,036,576 bytes (15.04 MB)** wgpu; 12,034,096 bytes (12.03 MB) tiny-skia | `[ ]` |
 | Idle RSS | open app, wait 10s, `ps -o rss=` | not measured (estimate 120–200 MB) | **108,480–108,768 KB (~108.6 MB)** wgpu; ~175.8 MB tiny-skia | `[ ]` |
 | Cold start | `main` → first `RedrawRequested`/presented frame; release build | not measured (estimate 0.5–1 s) | **240–372 ms** wgpu (3 runs: 240, 270, 372 ms); 324–415 ms tiny-skia | `[ ]` |
-| Table scroll | 50-row page, 20 columns; visual + frame log | not measured | renders 50×20; scroll feel pending manual review (screen capture blocked) | `[ ]` |
+| Table scroll | 50-row page, 20 columns; visual + frame log | not measured | renders 50×20; visually reviewed 2026-12-21, no jank observed | `[ ]` |
 | Query latency | local MySQL 9.7.1, `grid_spike.orders` (50 rows × 20 cols); app boot query `SELECT ... LIMIT 50` | not measured | 4.1–4.9 ms (pool connect + SELECT VERSION + result) | `[ ]` |
 | Memory after 10 pages | navigate pages, wait, measure RSS | not measured | N/A (spike has no pagination yet) | `[ ]` |
 
-**Phase 0 environment:** macOS arm64 (Apple Silicon), rustc/cargo 1.95.0, Iced 0.14.0, `iced_table` 0.14.0, `iced-code-editor` 0.8.0 (vendored patch), `sqlx` 0.8.6, local MySQL 9.7.1 (`127.0.0.1:3306`, root, empty password, `grid_spike.orders`). Targets: < 25 MB / < 120 MB / < 400 ms — **met** by wgpu (stretch < 20 MB met; < 300 ms met on warm starts; < 100 MB RSS not met). Screen capture and UI automation were unavailable, so visual styling and scroll feel need product-owner review before Phase 0 closes.
+**Phase 0 environment:** macOS arm64 (Apple Silicon), rustc/cargo 1.95.0, Iced 0.14.0, `iced_table` 0.14.0, `iced-code-editor` 0.8.0 (vendored patch), `sqlx` 0.8.6, local MySQL 9.7.1 (`127.0.0.1:3306`, root, empty password, `grid_spike.orders`). Targets: < 25 MB / < 120 MB / < 400 ms — **met** by wgpu (stretch < 20 MB met; < 300 ms met on warm starts; < 100 MB RSS not met). Visual review of both tabs passed 2026-12-21; editor font metrics are re-measured after fonts load so JetBrains Mono aligns with line numbers.
 
 Record platform-specific numbers in this table or a new section when available.
 
@@ -598,7 +598,7 @@ Record platform-specific numbers in this table or a new section when available.
 
 ## 11. Open questions
 
-- [~] Final framework after Phase 0: Iced vs egui (D2) — Iced technical gate passed; pending product-owner visual review.
+- [x] Final framework after Phase 0: Iced vs egui (D2) — Iced selected; technical and visual gates passed 2026-12-21.
 - [x] Renderer: `wgpu` vs `tiny-skia` (D8) — `wgpu` chosen (smaller RSS, faster start; tiny-skia binary is ~3 MB smaller).
 - [ ] Minimum OS versions and CPU architectures (Intel Mac? Windows 10? Linux glibc baseline?).
 - [ ] App bundle identifier, signing accounts, notarization ownership.
@@ -618,7 +618,7 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-20 | Planning | Migration plan created and `AGENTS.md` updated; Iced chosen (D1) with egui fallback (D2); `grid-core`/`native/` architecture defined | Phase 0: branch + spike |
 | 2026-12-20 | Documentation | Added migration notice to `README.md`; recorded docs scope (D13, no `design.md` yet); tracked README notice under Phase 0 and clarified the Phase 7 rewrite | Phase 0: branch + spike |
 | 2026-12-20 | Phase 0 spike | Created `migration/iced` and `native/` workspace (`grid-core`: `CellValue`, `PoolManager`, `run_query`; `grid-app`: Muji theme, 50×20 sample table with `iced_table`, `iced-code-editor` SQL tab, real MySQL query against local `grid_spike.orders`, Cmd/Ctrl+Enter handler, first-frame timing). Vendored `iced-code-editor` patch to disable Iced defaults; built release for wgpu (15.04 MB, ~108.6 MB RSS, 240–372 ms cold start) and tiny-skia (12.03 MB, ~175.8 MB RSS, 324–415 ms); D8 = wgpu. fmt/clippy/test clean; Flutter/FRB files untouched | Product-owner visual/feel review of `cargo run -p grid-app`; then close Phase 0 and start Phase 1 |
-
+| 2026-12-21 | Phase 0 close | Verified Muji visuals on table + query tabs via macOS screenshots; fixed SQL editor font re-measure after font load so JetBrains Mono aligns; shortened default comment to avoid clipping; re-ran fmt/clippy/tests clean; updated tracker and closed Phase 0 | Phase 1: core extraction + SQL builder tests |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---
