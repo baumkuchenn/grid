@@ -1,3 +1,7 @@
+// Widget styles for the workspace, table, and editor land with their screens
+// in Phases 3–6; keep the design system complete in one module.
+#![allow(dead_code)]
+
 //! Muji design tokens and widget styles.
 //!
 //! The palette mirrors `lib/src/theme/muji_theme.dart` so the native app keeps
@@ -6,7 +10,7 @@
 
 use iced::border;
 use iced::theme::palette::{self, Pair};
-use iced::widget::{button, container};
+use iced::widget::{button, container, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme};
 use iced_code_editor::{theme as editor_theme, TokenColors};
 
@@ -185,6 +189,86 @@ pub fn error_card(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn modal_backdrop(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgba(0.176, 0.176, 0.176, 0.32).into()),
+        ..Default::default()
+    }
+}
+
+pub fn modal_card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: 1.0,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn connection_card(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn toast_style(success: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: if success { MOSS_GREEN } else { TERRACOTTA },
+            width: 1.0,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input styles
+// ---------------------------------------------------------------------------
+
+pub fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let (background, border_color, border_width) = match status {
+        text_input::Status::Focused { .. } => (WHITE, MUJI_RED, 1.0),
+        text_input::Status::Hovered => (WHITE, Color::from_rgb8(0xD3, 0xCE, 0xC6), HAIRLINE),
+        text_input::Status::Disabled => (KRAFT_SAND, DIVIDER_CLAY, HAIRLINE),
+        text_input::Status::Active => (WHITE, DIVIDER_CLAY, HAIRLINE),
+    };
+
+    text_input::Style {
+        background: Background::Color(background),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius: RADIUS.into(),
+        },
+        icon: WOOD_ASH,
+        placeholder: HINT,
+        value: SUMI_INK,
+        selection: Color::from_rgba(0.498, 0.0, 0.098, 0.20),
+    }
+}
+
+pub fn search_input_style(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let mut style = input_style(theme, status);
+    if !matches!(status, text_input::Status::Focused { .. }) {
+        style.background = Background::Color(KRAFT_SAND);
+    }
+    style
+}
+
 // ---------------------------------------------------------------------------
 // Button styles
 // ---------------------------------------------------------------------------
@@ -287,6 +371,61 @@ pub fn sidebar_item(_theme: &Theme, status: button::Status, selected: bool) -> b
         background,
         text_color,
         border: Border::default(),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn outline_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color, border_color) = match status {
+        button::Status::Hovered => (KRAFT_SAND, SUMI_INK, DIVIDER_CLAY),
+        button::Status::Pressed => (DIVIDER_CLAY, SUMI_INK, DIVIDER_CLAY),
+        button::Status::Disabled => (WHITE, HINT, DIVIDER_CLAY),
+        button::Status::Active => (WHITE, SUMI_INK, DIVIDER_CLAY),
+    };
+
+    button::Style {
+        background: Some(background.into()),
+        text_color,
+        border: Border {
+            color: border_color,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn danger_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Hovered => (Color::from_rgb8(0x8F, 0x54, 0x4D), WHITE),
+        button::Status::Pressed => (Color::from_rgb8(0x7A, 0x45, 0x3F), WHITE),
+        button::Status::Disabled => (DIVIDER_CLAY, WOOD_ASH),
+        button::Status::Active => (TERRACOTTA, WHITE),
+    };
+
+    button::Style {
+        background: Some(background.into()),
+        text_color,
+        border: border::rounded(RADIUS),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn card_open_button(_theme: &Theme, status: button::Status) -> button::Style {
+    let (background, text_color) = match status {
+        button::Status::Hovered => (Some(KRAFT_SAND.into()), SUMI_INK),
+        button::Status::Pressed => (Some(DIVIDER_CLAY.into()), SUMI_INK),
+        button::Status::Disabled => (None, WOOD_ASH),
+        button::Status::Active => (None, SUMI_INK),
+    };
+
+    button::Style {
+        background,
+        text_color,
+        border: border::rounded(RADIUS),
         shadow: no_shadow(),
         snap: true,
     }

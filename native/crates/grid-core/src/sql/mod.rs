@@ -1,0 +1,17 @@
+//! Pure MySQL SQL builders.
+//!
+//! The UI must never assemble SQL by hand; everything lives here and is unit
+//! tested with the same escaping expectations as the Flutter app.
+
+pub mod export;
+pub mod filters;
+pub mod identifier;
+pub mod table_page;
+
+pub use export::{build_filtered_select_sql, build_sql_export_file_name, is_active_table_filter};
+pub use filters::{FilterOperator, TableFilter};
+pub use identifier::quote_mysql_identifier;
+pub use table_page::{
+    build_table_page_order_by_clause, build_table_page_sql, build_table_page_where_clause,
+    TablePageSql,
+};

@@ -1,0 +1,78 @@
+use sqlx::mysql::MySqlPool;
+use sqlx::Row;
+
+use crate::error::CoreResult;
+use crate::query::{run_query, QueryResult};
+use crate::sql::{build_table_page_sql, TableFilter};
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SortSpec {
+    pub column: String,
+    pub ascending: bool,
+}
+
+impl SortSpec {
+    pub fn new(column: impl Into<String>, ascending: bool) -> Self {
+        Self {
+            column: column.into(),
+            ascending,
+        }
+    }
+}
+
+/// Everything needed to load one table-browser page. `database` selects the
+/// pool/connection; the SQL itself runs against the table in that database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageRequest {
+    pub database: String,
+    pub table: String,
+    pub offset: i64,
+    pub limit: i64,
+    pub sort: Option<SortSpec>,
+    pub filters: Vec<TableFilter>,
+}
+
+impl PageRequest {
+    pub fn new(database: impl Into<String>, table: impl Into<String>) -> Self {
+        Self {
+            database: database.into(),
+            table: table.into(),
+            offset: 0,
+            limit: 50,
+            sort: None,
+            filters: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TablePage {
+    pub result: QueryResult,
+    pub total_rows: i64,
+}
+
+/// Build the page/count SQL from a request and run both queries.
+///
+/// The count query runs first (as in the Flutter app); filters apply to both,
+/// sort only to the data query.
+pub async fn run_table_page(pool: &MySqlPool, request: &PageRequest) -> CoreResult<TablePage> {
+    let sort_column = request.sort.as_ref().map(|sort| sort.column.as_str());
+    let sort_ascending = request.sort.as_ref().is_none_or(|sort| sort.ascending);
+    let sql = build_table_page_sql(
+        &request.table,
+        &request.filters,
+        sort_column,
+        sort_ascending,
+        request.limit,
+        request.offset,
+    );
+
+    let count_row = sqlx::query(&sql.count_query).fetch_one(pool).await?;
+    let total_rows = count_row
+        .try_get::<i64, usize>(0)
+        .or_else(|_| count_row.try_get::<u64, usize>(0).map(|value| value as i64))
+        .unwrap_or(0);
+
+    let result = run_query(pool, &sql.data_query).await?;
+    Ok(TablePage { result, total_rows })
+}

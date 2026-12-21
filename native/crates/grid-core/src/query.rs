@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
-use sqlx::mysql::MySqlRow;
-use sqlx::{Column, Row, TypeInfo, ValueRef};
+use sqlx::mysql::MySqlPool;
+use sqlx::{Column, Row, TypeInfo};
 
 use crate::error::CoreResult;
-use crate::value::CellValue;
+use crate::value::{decode_cell, CellValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ColumnMeta {
@@ -33,7 +33,7 @@ impl QueryResult {
             &self
                 .columns
                 .iter()
-                .map(|c| c.name.as_str())
+                .map(|column| column.name.as_str())
                 .collect::<Vec<_>>()
                 .join("\t"),
         );
@@ -50,12 +50,20 @@ impl QueryResult {
     }
 }
 
+/// Read the MySQL server version (`SELECT VERSION()`). Used by connection
+/// probes and the workspace status.
+pub async fn server_version(pool: &MySqlPool) -> CoreResult<String> {
+    Ok(sqlx::query_scalar::<_, String>("SELECT VERSION()")
+        .fetch_one(pool)
+        .await?)
+}
+
 /// Execute arbitrary SQL and collect the full result set.
 ///
 /// Full-result behavior is intentional for the query editor (parity with the
-/// Flutter app until a paging UX exists). Table browsing uses a separate
-/// paged query in Phase 4.
-pub async fn run_query(pool: &sqlx::MySqlPool, sql: &str) -> CoreResult<QueryResult> {
+/// Flutter app until a paging UX exists). Table browsing uses the paged path
+/// in `table.rs` instead.
+pub async fn run_query(pool: &MySqlPool, sql: &str) -> CoreResult<QueryResult> {
     let started = Instant::now();
 
     let mut rows = sqlx::query(sql).fetch(pool);
@@ -90,117 +98,77 @@ pub async fn run_query(pool: &sqlx::MySqlPool, sql: &str) -> CoreResult<QueryRes
     })
 }
 
-fn decode_row(row: &MySqlRow, column_count: usize) -> Vec<CellValue> {
+fn decode_row(row: &sqlx::mysql::MySqlRow, column_count: usize) -> Vec<CellValue> {
     (0..column_count)
         .map(|index| decode_cell(row, index))
         .collect()
 }
 
-fn decode_cell(row: &MySqlRow, index: usize) -> CellValue {
-    match row.try_get_raw(index) {
-        Ok(raw) if raw.is_null() => return CellValue::Null,
-        Ok(_) => {}
-        Err(_) => return CellValue::Unknown("ERROR".to_string()),
+/// Run one unbound statement on an acquired connection. When `disable_fk` is
+/// set, `FOREIGN_KEY_CHECKS` is toggled off and restored on the same
+/// connection, even if the statement fails.
+pub async fn execute_action(pool: &MySqlPool, sql: &str, disable_fk: bool) -> CoreResult<u64> {
+    let mut conn = pool.acquire().await?;
+
+    if disable_fk {
+        sqlx::query("SET FOREIGN_KEY_CHECKS=0")
+            .execute(&mut *conn)
+            .await?;
     }
 
-    let type_name = row.column(index).type_info().name();
+    let result = sqlx::query(sql).execute(&mut *conn).await;
 
-    match type_name {
-        "CHAR" | "VARCHAR" | "TEXT" | "LONGTEXT" | "MEDIUMTEXT" | "TINYTEXT" | "ENUM" | "SET"
-        | "GEOMETRY" => row
-            .try_get::<String, _>(index)
-            .map(CellValue::Text)
-            .unwrap_or_else(|_| CellValue::Unknown(format!("[{type_name}]"))),
+    if disable_fk {
+        let restore = sqlx::query("SET FOREIGN_KEY_CHECKS=1")
+            .execute(&mut *conn)
+            .await;
+        if let Err(error) = restore {
+            if result.is_ok() {
+                return Err(error.into());
+            }
+            tracing::warn!("failed to restore FOREIGN_KEY_CHECKS: {error}");
+        }
+    }
 
-        "JSON" => row
-            .try_get::<serde_json::Value, _>(index)
-            .map(|value| CellValue::Json(value.to_string()))
-            .unwrap_or_else(|_| CellValue::Unknown("[JSON]".to_string())),
+    Ok(result?.rows_affected())
+}
 
-        "TINYINT" | "BOOLEAN" => row
-            .try_get::<i8, _>(index)
-            .map(|value| CellValue::Int(i64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[TINYINT]".to_string())),
-        "TINYINT UNSIGNED" => row
-            .try_get::<u8, _>(index)
-            .map(|value| CellValue::UInt(u64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[TINYINT UNSIGNED]".to_string())),
+#[cfg(test)]
+mod tests {
+    use super::QueryResult;
+    use crate::query::ColumnMeta;
+    use crate::value::CellValue;
 
-        "SMALLINT" => row
-            .try_get::<i16, _>(index)
-            .map(|value| CellValue::Int(i64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[SMALLINT]".to_string())),
-        "SMALLINT UNSIGNED" => row
-            .try_get::<u16, _>(index)
-            .map(|value| CellValue::UInt(u64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[SMALLINT UNSIGNED]".to_string())),
+    fn result() -> QueryResult {
+        QueryResult {
+            columns: vec![
+                ColumnMeta {
+                    name: "id".into(),
+                    type_name: "INT".into(),
+                },
+                ColumnMeta {
+                    name: "note".into(),
+                    type_name: "TEXT".into(),
+                },
+            ],
+            rows: vec![
+                vec![CellValue::Int(1), CellValue::Text("a\tb".into())],
+                vec![CellValue::Null, CellValue::Bytes(vec![0xff])],
+            ],
+            affected_rows: 0,
+            elapsed: Default::default(),
+        }
+    }
 
-        "INT" | "MEDIUMINT" => row
-            .try_get::<i32, _>(index)
-            .map(|value| CellValue::Int(i64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[INT]".to_string())),
-        "INT UNSIGNED" | "MEDIUMINT UNSIGNED" => row
-            .try_get::<u32, _>(index)
-            .map(|value| CellValue::UInt(u64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[INT UNSIGNED]".to_string())),
+    #[test]
+    fn to_tsv_formats_header_and_rows() {
+        let tsv = result().to_tsv();
+        assert_eq!(tsv, "id\tnote\n1\ta\tb\nNULL\t[BLOB]");
+    }
 
-        "BIGINT" => row
-            .try_get::<i64, _>(index)
-            .map(CellValue::Int)
-            .unwrap_or_else(|_| CellValue::Unknown("[BIGINT]".to_string())),
-        "BIGINT UNSIGNED" => row
-            .try_get::<u64, _>(index)
-            .map(CellValue::UInt)
-            .unwrap_or_else(|_| CellValue::Unknown("[BIGINT UNSIGNED]".to_string())),
-
-        "FLOAT" => row
-            .try_get::<f32, _>(index)
-            .map(|value| CellValue::Float(f64::from(value)))
-            .unwrap_or_else(|_| CellValue::Unknown("[FLOAT]".to_string())),
-        "DOUBLE" => row
-            .try_get::<f64, _>(index)
-            .map(CellValue::Float)
-            .unwrap_or_else(|_| CellValue::Unknown("[DOUBLE]".to_string())),
-
-        "DECIMAL" | "NUMERIC" => row
-            .try_get::<bigdecimal::BigDecimal, _>(index)
-            .map(|value| CellValue::Decimal(value.to_string()))
-            .unwrap_or_else(|_| CellValue::Unknown("[DECIMAL]".to_string())),
-
-        "DATE" => row
-            .try_get::<chrono::NaiveDate, _>(index)
-            .map(|value| CellValue::Date(value.format("%Y-%m-%d").to_string()))
-            .unwrap_or_else(|_| CellValue::Unknown("[DATE]".to_string())),
-
-        "DATETIME" | "TIMESTAMP" => row
-            .try_get::<chrono::NaiveDateTime, _>(index)
-            .map(|value| CellValue::DateTime(value.format("%Y-%m-%d %H:%M:%S").to_string()))
-            .or_else(|_| {
-                row.try_get::<chrono::DateTime<chrono::Utc>, _>(index)
-                    .map(|value| {
-                        CellValue::DateTime(
-                            value
-                                .with_timezone(&chrono::Local)
-                                .format("%Y-%m-%d %H:%M:%S")
-                                .to_string(),
-                        )
-                    })
-            })
-            .unwrap_or_else(|_| CellValue::Unknown("[DATETIME]".to_string())),
-
-        "TIME" => row
-            .try_get::<chrono::NaiveTime, _>(index)
-            .map(|value| CellValue::Time(value.format("%H:%M:%S").to_string()))
-            .unwrap_or_else(|_| CellValue::Unknown("[TIME]".to_string())),
-
-        "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" => row
-            .try_get::<Vec<u8>, _>(index)
-            .map(CellValue::Bytes)
-            .unwrap_or_else(|_| CellValue::Unknown("[BLOB]".to_string())),
-
-        other => row
-            .try_get::<String, _>(index)
-            .map(CellValue::Unknown)
-            .unwrap_or_else(|_| CellValue::Unknown(format!("[{other}]"))),
+    #[test]
+    fn is_empty_checks_rows() {
+        assert!(!result().is_empty());
+        assert!(QueryResult::default().is_empty());
     }
 }

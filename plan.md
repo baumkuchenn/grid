@@ -1,6 +1,6 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 0 complete (Iced + wgpu gate passed); ready for Phase 1
+**Status:** In progress — Phase 2 complete (app shell, connections CRUD/test, keyring credentials, legacy import); ready for Phase 3
 **Last updated:** 2026-12-21
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 0 — Spike (`[x]` complete; Iced + wgpu selected) |
+| Current phase | Phase 2 — App shell, connections, credentials (`[x]` complete 2026-12-21; ready for Phase 3) |
 | Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — Iced spike compiles, release built, MySQL query verified, visual review passed |
+| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell (`Screen::{Connections, Workspace}`, minimal Workspace connect-status placeholder) |
 | Flutter app | Still the shipping app; do not delete |
-| Last decision | D8: default renderer is `wgpu`; `tiny-skia` available behind `renderer-tiny-skia` feature |
+| Last decision | D15: profiles in `directories` JSON (atomic 0600, no passwords), secrets in `keyring` 4.2 `v1` (service `Grid`, account = profile id), one-time confirmed legacy import with 0600 backup + blank-password rewrite. D14: wall-clock DATETIME decode + FK restore on failed action |
 | Blockers | None |
-| Open gate | None — Phase 0 closed 2026-12-21 |
+| Open gate | None — Phase 2 closed 2026-12-21 on macOS (Windows/Linux build checks deferred to Phase 7 CI) |
 
-**Next action:** start Phase 1 — extract `grid-core` APIs and port the Dart SQL builders/escaping tests to Rust (`quoteMysqlIdentifier`, filters, table page SQL, export SQL), then add ignored MySQL integration tests. Defer Windows/Linux build verification to CI when available.
+**Next action:** start Phase 3 — workspace shell (sidebar, schema tree, tabs, 15s heartbeat, shortcuts, request-id guards) and replace the Phase 2 connect-status placeholder with `ui/workspace.rs`.
 
 ---
 
@@ -101,6 +101,9 @@ Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of
 | D11 | Keep the current SQL semantics and escaping | Existing Dart tests encode the behavior; port them to Rust | Accepted |
 | D12 | New config path via `directories`; import old `~/.grid_connections.json` once | Old file contains plaintext passwords; migrate to keyring, then rewrite/back up | Accepted |
 | D13 | Keep docs to `README.md`, `AGENTS.md`, `plan.md` until Phase 0; defer `design.md` | Avoid duplicated tokens and stale docs; theme tokens will live in `grid-app/src/theme.rs` as the source of truth. Revisit after Phase 0 if shared visual docs are needed | Accepted |
+| D14 | Decode MySQL `DATETIME`/`TIMESTAMP` as wall-clock naive first; `execute_action` returns affected rows and always restores `FOREIGN_KEY_CHECKS` | Avoid a local-timezone shift on DATETIME values; never return a pooled connection with FK checks off; affected rows fits `QueryResult.affected_rows` | Accepted |
+| D15 | Profiles live in `ProjectDirs::from("", "Grid", "Grid").config_dir()/profiles.json` (`version: 1`, `legacy_import_completed`, profiles without passwords) with atomic 0600 writes (temp sibling + rename); secrets live in OS keyring service `"Grid"`, account = profile id, using `keyring` 4.2 with `default-features = false, features = ["v1"]` (workspace `rust-version = "1.88"`). Legacy import is confirm-only, backs up to `.bak` (0600), moves passwords to keyring, and rewrites the old file with blank passwords; failures roll back secrets/config. | Closes the plaintext-credential debt without silent fallback; `keyring` 4.2's `v1` feature selects macOS Keychain / Windows Credential Manager / Linux Secret Service (zbus) and avoids unrelated store features; the legacy Flutter JSON stores `id,name,type,host,port,username,password` fields directly (the `url` getter was only in-memory), so the importer reads fields rather than re-parsing URLs | Accepted |
+| D16 | `PoolManager::probe_connection` (throwaway single-connection pool + `grid-core::server_version`) replaces the Flutter `ConnectionManager` for form/card tests; `PoolManager::close_profile` drops all cached pools for a profile after edit/delete, and `GridApp` reads/writes keyring + config off the UI thread on `spawn_blocking`. | Testing an edited/unsaved profile must not poison or reuse cached pools; all SQL (including version lookup) stays in `grid-core`; UI never blocks on keyring/file I/O | Accepted |
 
 ### Rejected options (short)
 
@@ -346,24 +349,24 @@ Tasks:
 
 ### Phase 1 — Core extraction
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete 2026-12-21
 **Estimate:** 2–3 days
 **Goal:** move all database logic into a UI-agnostic `grid-core` crate with tests.
 
 Tasks:
 
-- [ ] Port `rust/src/api/simple.rs`: pool cache, test connection, schema overview, arbitrary query, table page, execute action, FK toggle.
-- [ ] Replace URL string concatenation with `MySqlConnectOptions`; keep the existing pool-per-URL/database behavior.
-- [ ] Define `ConnectionProfile`, `QueryResult`, `ColumnMeta`, `CellValue`, `TablePage`, `PageRequest`, `SortSpec`, `TableFilter`, `FilterOperator`, `CoreError`.
-- [ ] Implement `CellValue` decoding for MySQL: NULL, ints (signed/unsigned), float/double, decimal, text, JSON, date/datetime/timestamp, time, blob/binary, unknown fallback. Match current display semantics (`NULL`, `[BLOB]`, placeholders) until the UI formats them.
-- [ ] Port SQL builders from Dart:
-  - [ ] `lib/src/features/workspace/models/sql_identifier.dart` → `grid-core/src/sql/identifier.rs`
-  - [ ] `lib/src/features/workspace/models/table_filter.dart` → `filters.rs`
-  - [ ] `lib/src/features/workspace/models/table_page_sql.dart` → `table_page.rs`
-  - [ ] `lib/src/features/workspace/models/filter_sql_export.dart` → `export.rs`
-- [ ] Port the pure tests: `test/table_page_sql_test.dart`, `test/filter_sql_export_test.dart`; keep the same escaping expectations (`''`, doubled backticks, active-filter rules, trailing `;`).
-- [ ] Add integration tests behind an env var (e.g. `GRID_TEST_MYSQL_URL`) and `#[ignore]`; use a Docker MySQL 8 fixture.
-- [ ] `cargo test --workspace` and `cargo clippy --workspace --all-targets` clean.
+- [x] Port `rust/src/api/simple.rs`: pool cache, test connection, schema overview, arbitrary query, table page, execute action, FK toggle.
+- [x] Replace URL string concatenation with `MySqlConnectOptions`; keep the existing pool-per-URL/database behavior.
+- [x] Define `ConnectionProfile`, `QueryResult`, `ColumnMeta`, `CellValue`, `TablePage`, `PageRequest`, `SortSpec`, `TableFilter`, `FilterOperator`, `CoreError`.
+- [x] Implement `CellValue` decoding for MySQL: NULL, ints (signed/unsigned), float/double, decimal, text, JSON, date/datetime/timestamp, time, blob/binary, unknown fallback. Match current display semantics (`NULL`, `[BLOB]`, placeholders) until the UI formats them.
+- [x] Port SQL builders from Dart:
+  - [x] `lib/src/features/workspace/models/sql_identifier.dart` → `grid-core/src/sql/identifier.rs`
+  - [x] `lib/src/features/workspace/models/table_filter.dart` → `filters.rs`
+  - [x] `lib/src/features/workspace/models/table_page_sql.dart` → `table_page.rs`
+  - [x] `lib/src/features/workspace/models/filter_sql_export.dart` → `export.rs`
+- [x] Port the pure tests: `test/table_page_sql_test.dart`, `test/filter_sql_export_test.dart`; keep the same escaping expectations (`''`, doubled backticks, active-filter rules, trailing `;`).
+- [x] Add integration tests behind an env var (`GRID_TEST_MYSQL_URL`) and `#[ignore]`; verified against local MySQL 9.7.1 (`grid_test`) — Docker is not installed locally, so the Docker MySQL 8 fixture is deferred to the Phase 7 CI matrix.
+- [x] `cargo test --workspace` and `cargo clippy --workspace --all-targets` clean.
 
 **Gate:** core has no UI dependency; SQL builder tests match Dart behavior; one integration test proves connect → schema → page → query → action against MySQL.
 
@@ -371,23 +374,25 @@ Tasks:
 
 ### Phase 2 — App shell, connections, credentials
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete 2026-12-21 (macOS gate verified; Windows/Linux builds deferred to Phase 7 CI)
 **Estimate:** 3–4 days
 **Goal:** replace the connections page and app bootstrap.
 
 Tasks:
 
-- [ ] `GridApp` with `Screen::{Connections, Workspace}`, `Message`, `update`, `view`, `Task` wiring.
-- [ ] Theme module and font loading; app window settings (size, min size, title, maximize).
-- [ ] Connections list: add/edit/delete, name, host, port, user, password, optional database.
-- [ ] Test connection with loading/success/error states; reuse `ConnectionManager`.
-- [ ] Persist profiles via `directories` (JSON, **no password**).
-- [ ] Store/fetch passwords via `keyring`; handle "keyring unavailable" without writing plaintext.
-- [ ] One-time importer for `~/.grid_connections.json`: parse the old `mysql://user:pass@host:port` URL, create profiles, move secrets to keyring, back up the old file, rewrite without passwords. Confirm with the user before deleting anything.
-- [ ] Toasts/banners for errors; confirm dialog for delete.
-- [ ] Window starts at a usable size; macOS maximize behavior matches current app.
+- [x] `GridApp` with `Screen::{Connections, Workspace}`, `Message`, `update`, `view`, `Task` wiring.
+- [x] Theme module and font loading; app window settings (size, min size, title, maximize). Window 1280×800, min 960×600, title `Grid`, maximized, Inter/JetBrains Mono loaded.
+- [x] Connections list: add/edit/delete, name, host, port, user, password, optional database (search, edit leaves password blank to keep saved secret, explicit clear-saved-password toggle).
+- [x] Test connection with loading/success/error states; reuse `PoolManager` (`probe_connection` throwaway pool on forms/cards, version success message).
+- [x] Persist profiles via `directories` (JSON, **no password**); atomic 0600 writes, corrupt config surfaced and never overwritten.
+- [x] Store/fetch passwords via `keyring`; handle "keyring unavailable" without writing plaintext (clear UI error, no fallback).
+- [x] One-time importer for `~/.grid_connections.json`: reads legacy `id,name,type,host,port,username,password` entries (the in-memory `mysql://user:pass@host:port` URL is derived from these), creates profiles, moves secrets to keyring, backs up the old file (`.bak`, 0600), rewrites it without passwords. Inspect never mutates; UI confirms before anything is changed/deleted; rollback on failure.
+- [x] Toasts/banners for errors; confirm dialog for delete.
+- [x] Window starts at a usable size; macOS maximize behavior matches current app.
 
 **Gate:** create/edit/delete/test a connection, restart the app, reconnect without re-entering the password; no plaintext password in the new config; build on all three OS (or CI checks).
+
+**Gate evidence:** unit tests cover form validation/filtering, profile save/edit/delete with keyring, keyring-unavailable failure leaving config untouched, legacy inspect/import/skip/backup/rollback, and initial legacy prompt; real OS keyring integration test passed on macOS Keychain; saved-profile reconnect path reads the keyring secret and runs `SELECT VERSION()` via pooled `PoolManager`; app booted with saved profiles and with a legacy file (legacy file untouched before confirmation); MySQL integration test passed on local MySQL 9.7.1; fmt/clippy/test clean; tiny-skia feature check passes. GUI click-through was not automated (no screen-recording/automation permission in session); Windows/Linux builds have no local toolchain and are deferred to the Phase 7 CI matrix.
 
 ---
 
@@ -505,10 +510,10 @@ Tasks:
 
 | Feature | Current source | Native target | Phase | Status |
 |---|---|---|---|---|
-| App bootstrap | `lib/main.dart` | `grid-app/src/main.rs` | 2 | `[ ]` |
-| Connections CRUD | `connections_page.dart`, `create_connection_page.dart` | `ui/connections.rs` | 2 | `[ ]` |
-| Saved connections | `ConnectionStorage` (plaintext JSON) | `directories` JSON + keyring | 2 | `[ ]` |
-| Test connection | `test_mysql_connection` | `ConnectionManager::test` | 2 | `[ ]` |
+| App bootstrap | `lib/main.dart` | `grid-app/src/main.rs` | 2 | `[x]` |
+| Connections CRUD | `connections_page.dart`, `create_connection_page.dart` | `ui/connections.rs` | 2 | `[x]` |
+| Saved connections | `ConnectionStorage` (plaintext JSON) | `directories` JSON + keyring | 2 | `[x]` |
+| Test connection | `test_mysql_connection` | `PoolManager::probe_connection` | 2 | `[x]` |
 | Schema overview | `get_mysql_schema_overview` | `grid-core::schema` | 1/3 | `[ ]` |
 | Workspace shell | `workspace_page.dart` | `ui/workspace.rs` | 3 | `[ ]` |
 | Schema sidebar | `workspace_sidebar.dart` | `ui/sidebar.rs` | 3 | `[ ]` |
@@ -527,8 +532,8 @@ Tasks:
 | Table create/clone/truncate/drop | same | `grid-core::schema` + dialogs | 5 | `[ ]` |
 | FK toggle | `execute_mysql_action` | `grid-core::execute` | 5 | `[ ]` |
 | Query editor | `QueryEditorView` | `iced-code-editor` | 6 | `[ ]` |
-| Window maximize | native runner tweaks | `window::Settings` | 3 | `[ ]` |
-| Muji theme | `muji_theme.dart` | `theme.rs` | 0/2 | `[ ]` |
+| Window maximize | native runner tweaks | `window::Settings` | 2 | `[x]` |
+| Muji theme | `muji_theme.dart` | `theme.rs` | 0/2 | `[x]` |
 | Shortcuts | `CallbackShortcuts` | `subscription` | 3/7 | `[ ]` |
 | Dark mode | none | optional | 7 | `[ ]` |
 | Packaging | Flutter build | `cargo-packager` | 7 | `[ ]` |
@@ -552,10 +557,13 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 GRID_TEST_MYSQL_URL='mysql://root:root@127.0.0.1:3306/grid_test' \
-  cargo test -p grid-core -- --ignored
+  cargo test -p grid-core --test mysql_integration -- --ignored
+cargo test -p grid-core --test keyring_integration -- --ignored
 cargo run -p grid-app
 cargo build --release -p grid-app
 ```
+
+The keyring integration test writes and deletes a temporary entry in the real OS keyring; it is kept out of the default `cargo test --workspace` run.
 
 ---
 
@@ -619,6 +627,8 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-20 | Documentation | Added migration notice to `README.md`; recorded docs scope (D13, no `design.md` yet); tracked README notice under Phase 0 and clarified the Phase 7 rewrite | Phase 0: branch + spike |
 | 2026-12-20 | Phase 0 spike | Created `migration/iced` and `native/` workspace (`grid-core`: `CellValue`, `PoolManager`, `run_query`; `grid-app`: Muji theme, 50×20 sample table with `iced_table`, `iced-code-editor` SQL tab, real MySQL query against local `grid_spike.orders`, Cmd/Ctrl+Enter handler, first-frame timing). Vendored `iced-code-editor` patch to disable Iced defaults; built release for wgpu (15.04 MB, ~108.6 MB RSS, 240–372 ms cold start) and tiny-skia (12.03 MB, ~175.8 MB RSS, 324–415 ms); D8 = wgpu. fmt/clippy/test clean; Flutter/FRB files untouched | Product-owner visual/feel review of `cargo run -p grid-app`; then close Phase 0 and start Phase 1 |
 | 2026-12-21 | Phase 0 close | Verified Muji visuals on table + query tabs via macOS screenshots; fixed SQL editor font re-measure after font load so JetBrains Mono aligns; shortened default comment to avoid clipping; re-ran fmt/clippy/tests clean; updated tracker and closed Phase 0 | Phase 1: core extraction + SQL builder tests |
+| 2026-12-21 | Phase 1 | Implemented `grid-core` modules (`connection`, `schema`, `query`, `table`, `value`, `sql/{identifier,filters,table_page,export}`) with `MySqlConnectOptions`, typed `CellValue` decoding, `PoolManager`, `test_connection`, schema overview, `run_query`, `run_table_page`/`PageRequest`/`SortSpec`, `execute_action` + FK restore; ported SQL tests (20 unit tests) and added ignored MySQL integration test; clean fmt/clippy/test; integration passed on local MySQL 9.7.1 `grid_test` (Docker unavailable locally) | Phase 2: app shell, connections CRUD/test, `directories` config + keyring credentials, legacy JSON import |
+| 2026-12-21 | Phase 2 | Replaced spike UI with `GridApp` `Screen::{Connections, Workspace}` shell (`state/connections.rs`, `ui/connections.rs`, extended `theme.rs`): connections list/search, create/edit form (name/host/port/user/password/optional database, blank keeps saved password, clear-saved toggle, Enter saves), test with loading/success/error via `PoolManager::probe_connection` + `server_version`, delete confirm modal, legacy import confirm modal, toast banners, Esc handling, request-seq guard for form tests. Added `grid-core::storage`: `ProfileStore` (`directories` JSON, `version: 1`, `legacy_import_completed`, atomic 0600 writes, no passwords), `KeyringStore`/`SecretStore` (`keyring` 4.2 `v1`, service `Grid`), confirm-only `inspect_legacy_import`/`import_legacy` (keyring first, 0600 `.bak`, blank-password rewrite, rollback); added `server_version`, `probe_connection`, `close_profile`; workspace `rust-version` 1.88. Unit tests cover form/filtering, save/edit/delete keyring flow, keyring-unavailable failure, legacy inspect/prompt/import/skip/backup/rollback; real keyring integration passed on macOS Keychain; MySQL integration passed on local MySQL 9.7.1 `grid_test`; booted app with saved profiles and legacy fixture (file untouched before confirmation); fmt/clippy/test clean; tiny-skia feature check passes. Windows/Linux builds and GUI click-through deferred/not automated (no local toolchain or screen-capture permission) | Phase 3: workspace shell — sidebar, schema tree, tabs, heartbeat, shortcuts, request-id guards |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---

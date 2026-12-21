@@ -30,6 +30,16 @@ impl ConnectionProfile {
         options
     }
 
+    fn options_for(&self, password: Option<&str>, database: Option<&str>) -> MySqlConnectOptions {
+        let mut options = self.connect_options(password);
+        if let Some(database) = database.or(self.database.as_deref()) {
+            if !database.is_empty() {
+                options = options.database(database);
+            }
+        }
+        options
+    }
+
     fn pool_key(&self, database: Option<&str>) -> String {
         let database = database
             .map(str::to_owned)
@@ -67,12 +77,7 @@ impl PoolManager {
             }
         }
 
-        let mut options = profile.connect_options(password);
-        if let Some(database) = database.or(profile.database.as_deref()) {
-            if !database.is_empty() {
-                options = options.database(database);
-            }
-        }
+        let options = profile.options_for(password, database);
 
         let pool = MySqlPoolOptions::new()
             .max_connections(5)
@@ -82,6 +87,38 @@ impl PoolManager {
         let mut pools = self.pools.lock().await;
         let pool = pools.entry(key).or_insert(pool).clone();
         Ok(pool)
+    }
+
+    /// Mirror `test_mysql_connection`: `SELECT 1` on a cached/created pool.
+    pub async fn test_connection(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        database: Option<&str>,
+    ) -> bool {
+        match self.pool(profile, password, database).await {
+            Ok(pool) => test_connection(&pool).await,
+            Err(_) => false,
+        }
+    }
+
+    /// Test an unsaved or edited profile on a throwaway single connection.
+    /// The cached pools are neither read nor modified. Returns the server
+    /// version so callers can show a useful success message.
+    pub async fn probe_connection(
+        &self,
+        profile: &ConnectionProfile,
+        password: Option<&str>,
+        database: Option<&str>,
+    ) -> CoreResult<String> {
+        let options = profile.options_for(password, database);
+        let pool = MySqlPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await?;
+        let result = crate::query::server_version(&pool).await;
+        pool.close().await;
+        result
     }
 
     /// Close and forget the pool for a profile (all databases when `database`
@@ -94,10 +131,34 @@ impl PoolManager {
         }
     }
 
+    /// Close and forget every pool that belongs to a profile id.
+    pub async fn close_profile(&self, profile_id: &str) {
+        let prefix = format!("{profile_id}:");
+        let pools: Vec<MySqlPool> = {
+            let mut pools = self.pools.lock().await;
+            let keys: Vec<String> = pools
+                .keys()
+                .filter(|key| key.starts_with(&prefix))
+                .cloned()
+                .collect();
+            keys.into_iter()
+                .filter_map(|key| pools.remove(&key))
+                .collect()
+        };
+        for pool in pools {
+            pool.close().await;
+        }
+    }
+
     pub async fn close_all(&self) {
         let pools: Vec<MySqlPool> = self.pools.lock().await.drain().map(|(_, p)| p).collect();
         for pool in pools {
             pool.close().await;
         }
     }
+}
+
+/// Check that a pool can answer `SELECT 1`.
+pub async fn test_connection(pool: &MySqlPool) -> bool {
+    sqlx::query("SELECT 1").fetch_one(pool).await.is_ok()
 }

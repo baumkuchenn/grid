@@ -9,6 +9,18 @@ pub enum CoreError {
 
     #[error("decode error: {0}")]
     Decode(String),
+
+    #[error("config error: {0}")]
+    Config(String),
+
+    #[error("system keyring error: {0}")]
+    Keyring(String),
+
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

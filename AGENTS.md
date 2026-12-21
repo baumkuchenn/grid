@@ -2,12 +2,12 @@
 
 ## Migration status (read first)
 - **The shipping app is still Flutter.** Do not delete `lib/`, `rust/`, `rust_builder/`, or the Flutter platform folders until Phase 7 of [`plan.md`](plan.md) is complete.
-- **Migration target:** Rust-native desktop app using **Iced** (fallback: egui per `plan.md` D2), in the `native/` Cargo workspace, for macOS, Windows, and Linux. Phase 0 is complete (wgpu renderer selected, visual gate passed); start Phase 1 next.
+- **Migration target:** Rust-native desktop app using **Iced** (fallback: egui per `plan.md` D2), in the `native/` Cargo workspace, for macOS, Windows, and Linux. Phase 0 (Iced/wgpu spike), Phase 1 (`grid-core` APIs + SQL builders/tests), and Phase 2 (app shell, connections CRUD/test, `directories` config + OS keyring credentials, legacy import) are complete; start Phase 3 (workspace shell/schema/tabs/heartbeat) next.
 - **Tracker:** [`plan.md`](plan.md). Read its **Current status** and **Next action** before doing migration work; update the checkboxes, decision log, measurements, and progress log when you stop.
 - **Scope rule:** while migrating, the Flutter app only gets critical fixes. New features go to the Iced app unless `plan.md` says otherwise.
 - **Do not mix:** FRB regeneration belongs to the Flutter app. Native work must not edit `lib/src/rust/**` or `rust/src/frb_generated.rs`.
-- **Native commands:** `cd native && cargo run -p grid-app`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check`.
-- **Native conventions:** `grid-core` must not depend on UI crates; keep MySQL SQL builders pure and unit-tested; use typed `CellValue`, not `Vec<Vec<String>>`; credentials go to the OS keyring, not JSON. UI never builds SQL inline.
+- **Native commands:** `cd native && cargo run -p grid-app`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all -- --check`. Workspace `rust-version` is **1.88** (required by `keyring` 4.2).
+- **Native conventions:** `grid-core` must not depend on UI crates; keep MySQL SQL builders pure and unit-tested; use typed `CellValue`, not `Vec<Vec<String>>`; credentials go to the OS keyring, never JSON; legacy files are import-only; blocking keyring/file I/O runs on `tokio::task::spawn_blocking`. UI never builds SQL inline; all SQL (including `SELECT VERSION()`) lives in `grid-core`.
 
 ## Legacy Flutter app (shipping until cutover)
 - Grid is a desktop MySQL manager: Flutter UI + Rust `sqlx` core bridged with `flutter_rust_bridge` 2.12.0. README targets macOS/Windows/Linux; `android/`, `ios/`, `web/` are stock template shells (Dart code uses `dart:io`).
@@ -31,14 +31,15 @@
 - Rust pool cache is global and keyed by full URL; a non-empty `database` is appended to the URL for the pool lookup. Result cells are strings (`NULL`, `[BLOB]` for undecodable binary, placeholders/`ERROR` on decode failure). `execute_mysql_action` runs one unbound `sqlx::query` statement; `disable_fk` toggles `FOREIGN_KEY_CHECKS` on one acquired connection.
 
 ## Native app (Phase 0+)
-- Layout (created in Phase 0): `native/Cargo.toml` (workspace), `native/crates/grid-core/` (sqlx + tokio, no UI deps; `CellValue`, `PoolManager`, `query::run_query`), `native/crates/grid-app/` (Iced UI: `theme.rs`, `app.rs`, `ui/table.rs`), `native/assets/fonts/` (Inter + JetBrains Mono with licenses), `native/vendor/iced-code-editor/` (0.8.0 patch).
+- Layout: `native/Cargo.toml` (workspace), `native/crates/grid-core/` (sqlx + tokio, no UI deps; modules `connection`, `error`, `query`, `schema`, `sql/{identifier,filters,table_page,export}`, `storage`, `table`, `value`; ignored tests `tests/mysql_integration.rs` and `tests/keyring_integration.rs`), `native/crates/grid-app/` (Iced UI: `main.rs`, `theme.rs`, `app.rs`, `state/{mod,connections}.rs`, `ui/{mod,connections}.rs`), `native/assets/fonts/` (Inter + JetBrains Mono with licenses), `native/vendor/iced-code-editor/` (0.8.0 patch). The Phase 0 spike screen (`ui/table.rs`) and `GRID_SPIKE_*` knobs are gone.
 - Renderer: default `wgpu` via `grid-app` feature `renderer-wgpu`; `cargo build --release -p grid-app --no-default-features --features renderer-tiny-skia` builds tiny-skia. iced-code-editor 0.8.0 forces Iced default features, so it is patched through `[patch.crates-io]` with `iced` `default-features = false`; keep that on the vendored copy.
-- UI: Iced 0.14 with the declarative `view`/`Message`/`update` model; custom Muji theme; `iced_table` for the 50-row table page; `iced-code-editor` for SQL; `iced_aw` for modal/extras. `iced_table2` is GPL-3.0 — do not use it.
-- Async: prefer Iced `Task::perform` with the `tokio` feature; if cancellation/streaming needs it, add a dedicated Tokio runtime + channel bridge behind a `Subscription`. Never block the UI thread.
-- Core API: `ConnectionManager`, `SchemaService`, `TableService`, `QueryService`, `CellValue`, `TableFilter`, `PageRequest`. The UI must not build SQL inline; all SQL lives in `grid-core`.
-- Credentials: `keyring` (macOS Keychain / Windows Credential Manager / Linux Secret Service). Treat `~/.grid_connections.json` as import-only; do not add new plaintext secrets.
+- UI: Iced 0.14 with the declarative `view`/`Message`/`update` model; custom Muji theme (`theme.rs` is the token source of truth; `#![allow(dead_code)]` keeps styles for later phases). `GridApp` routes `Screen::{Connections, Workspace}`; Phase 2 Workspace is a minimal connect-status placeholder (real workspace UI in Phase 3). Connections screen has list/search, create/edit form, test state, delete confirmation modal, legacy import confirmation modal, and auto-dismiss toasts. `iced_table`/`iced-code-editor` are wired for Phases 4/6. `iced_table2` is GPL-3.0 — do not use it.
+- Async: prefer Iced `Task::perform` with the `tokio` feature; if cancellation/streaming needs it, add a dedicated Tokio runtime + channel bridge behind a `Subscription`. Never block the UI thread; wrap keyring and file work in `spawn_blocking`. UI-owned async results that can outlive their form/screen carry a request id/seq guard (e.g. form test seq).
+- Core API: `ConnectionProfile` (id, name, host, port, user, database — never password), `PoolManager` (`pool`, `test_connection`, `probe_connection`, `close`, `close_profile`), `test_connection`, `get_schema_overview`, `run_query`, `server_version`, `run_table_page` (`PageRequest`, `SortSpec`, `TablePage`), `execute_action`, `CellValue`, `TableFilter`, `FilterOperator`, `sql::*` builders, and storage APIs `ProfileStore`, `KeyringStore`, `SecretStore`, `inspect_legacy_import`, `import_legacy`, `LegacySummary`, `LegacyImportReport`, `KEYRING_SERVICE`. All SQL lives in `grid-core`.
+- Profiles: JSON at `ProjectDirs::from("", "Grid", "Grid").config_dir()/profiles.json` (macOS `~/Library/Application Support/Grid.Grid/profiles.json`; platform config dir on Windows/Linux). Schema: `{version, legacy_import_completed, profiles: [{id,name,host,port,user,database}]}`; atomic 0600 write on Unix; corrupt config is surfaced, never overwritten. Passwords are **never** in this file.
+- Credentials: `keyring` 4.2 (`default-features = false, features = ["v1"]` — macOS Keychain / Windows Credential Manager / Linux Secret Service via zbus), service `"Grid"`, account = profile id. Missing entry = `None`; keyring failures surface as `CoreError::Keyring` with no plaintext fallback. Editing with a blank password keeps the saved secret; `clear_saved_password` deletes it.
+- Legacy import: inspect `~/.grid_connections.json` (Flutter array of `id,name,type,host,port,username,password` objects) on startup only when config lacks `legacy_import_completed`. Inspect never mutates; the UI must get confirmation before import. `import_legacy` stores passwords in the keyring, writes a 0600 `.bak` (`.bak.1`, … if taken), saves profiles with `legacy_import_completed = true`, then rewrites the legacy file with blank passwords; failures roll back keyring/config. Never log passwords.
 - Packaging: `cargo-packager` in Phase 7. Pin versions and commit `native/Cargo.lock`.
-- Spike-only knobs (Phase 0): `GRID_SPIKE_TAB=table|query` picks the startup tab; `GRID_SPIKE_HOST/PORT/USER/PASSWORD/DATABASE` override the local MySQL connection (defaults `127.0.0.1:3306`, root, empty password, `grid_spike`). Replace with saved profiles/keyring in Phase 2.
 
 ## Commands
 
@@ -57,8 +58,11 @@ Use `fvm flutter` per README (no `.fvmrc` pins a version; plain `flutter` works 
 - Format: `cd native && cargo fmt --all -- --check`
 - Release: `cd native && cargo build --release -p grid-app` (wgpu default)
 - Tiny-skia release: `cd native && cargo build --release -p grid-app --no-default-features --features renderer-tiny-skia`
-- Integration tests (MySQL): `cd native && GRID_TEST_MYSQL_URL='mysql://root:root@127.0.0.1:3306/grid_test' cargo test -p grid-core -- --ignored` (Phase 1 adds ignored tests)
-- Local spike fixture (not committed): MySQL `grid_spike.orders` with 50 rows × 20 columns; create it in local MySQL before testing the query tab. Remember `native/target/` is gitignored and `native/Cargo.lock` must be committed.
+- Integration tests (both `#[ignore]`, disposable fixtures only):
+  - MySQL: `cd native && GRID_TEST_MYSQL_URL='mysql://root@127.0.0.1:3306/grid_test' cargo test -p grid-core --test mysql_integration -- --ignored` (locally MySQL 9.7.1 root with empty password; Docker/MySQL 8 fixture is deferred to Phase 7 CI).
+  - Keyring: `cd native && cargo test -p grid-core --test keyring_integration -- --ignored` (writes and deletes a temporary `GridTest-<pid>` entry in the real OS keyring).
+- Local fixture (not committed): MySQL `grid_spike.orders` with 50 rows × 20 columns for table/query work in later phases; not needed for Phase 2 connections. Remember `native/target/` is gitignored and `native/Cargo.lock` must be committed.
+- Manual checks without touching a real profile store: run with an isolated `HOME` pointing at a temp directory (macOS config is `$HOME/Library/Application Support/Grid.Grid/profiles.json`; legacy fixture is `$HOME/.grid_connections.json`).
 
 ## Repo conventions
 - `plan.md` is the migration source of truth. Update it at the end of every session; do not rely on chat history.
