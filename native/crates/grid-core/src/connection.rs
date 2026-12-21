@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
+use std::sync::{Mutex, MutexGuard};
+
 use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
-use tokio::sync::Mutex;
 
 use crate::error::CoreResult;
 
@@ -61,8 +62,17 @@ impl PoolManager {
         Self::default()
     }
 
+    /// Map access is always short and never held across an `await`, so a
+    /// standard mutex keeps pool removal synchronous for callers that need to
+    /// detach pools before an async close (for example, leaving a workspace).
+    fn lock_pools(&self) -> MutexGuard<'_, HashMap<String, MySqlPool>> {
+        self.pools
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Return a pool for `database` (or the profile default). Creates it on
-    /// first use; concurrent callers race safely.
+    /// first use; concurrent callers race safely and the loser is closed.
     pub async fn pool(
         &self,
         profile: &ConnectionProfile,
@@ -70,11 +80,8 @@ impl PoolManager {
         database: Option<&str>,
     ) -> CoreResult<MySqlPool> {
         let key = profile.pool_key(database);
-        {
-            let pools = self.pools.lock().await;
-            if let Some(pool) = pools.get(&key) {
-                return Ok(pool.clone());
-            }
+        if let Some(pool) = self.lock_pools().get(&key).cloned() {
+            return Ok(pool);
         }
 
         let options = profile.options_for(password, database);
@@ -84,9 +91,46 @@ impl PoolManager {
             .connect_with(options)
             .await?;
 
-        let mut pools = self.pools.lock().await;
-        let pool = pools.entry(key).or_insert(pool).clone();
-        Ok(pool)
+        let existing = {
+            let mut pools = self.lock_pools();
+            match pools.get(&key).cloned() {
+                Some(existing) => Some(existing),
+                None => {
+                    pools.insert(key, pool.clone());
+                    None
+                }
+            }
+        };
+
+        if let Some(existing) = existing {
+            pool.close().await;
+            Ok(existing)
+        } else {
+            Ok(pool)
+        }
+    }
+
+    /// Return the cached pool for `profile`/`database` without connecting.
+    pub async fn cached_pool(
+        &self,
+        profile: &ConnectionProfile,
+        database: Option<&str>,
+    ) -> Option<MySqlPool> {
+        let key = profile.pool_key(database);
+        self.lock_pools().get(&key).cloned()
+    }
+
+    /// Check that the cached pool for this profile can answer `SELECT 1`.
+    /// Never creates a pool and never reads credentials.
+    pub async fn check_cached_connection(
+        &self,
+        profile: &ConnectionProfile,
+        database: Option<&str>,
+    ) -> bool {
+        match self.cached_pool(profile, database).await {
+            Some(pool) => test_connection(&pool).await,
+            None => false,
+        }
     }
 
     /// Mirror `test_mysql_connection`: `SELECT 1` on a cached/created pool.
@@ -125,33 +169,38 @@ impl PoolManager {
     /// is `None`).
     pub async fn close(&self, profile: &ConnectionProfile, database: Option<&str>) {
         let key = profile.pool_key(database);
-        let pool = self.pools.lock().await.remove(&key);
+        let pool = { self.lock_pools().remove(&key) };
         if let Some(pool) = pool {
             pool.close().await;
         }
     }
 
+    /// Synchronously detach and return every pool that belongs to a profile
+    /// id. Callers close the returned pools asynchronously; because the map
+    /// entries are gone immediately, a freshly opened session never has its
+    /// new pools closed by a previous session's close task.
+    pub fn take_profile(&self, profile_id: &str) -> Vec<MySqlPool> {
+        let prefix = format!("{profile_id}:");
+        let mut pools = self.lock_pools();
+        let keys: Vec<String> = pools
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| pools.remove(&key))
+            .collect()
+    }
+
     /// Close and forget every pool that belongs to a profile id.
     pub async fn close_profile(&self, profile_id: &str) {
-        let prefix = format!("{profile_id}:");
-        let pools: Vec<MySqlPool> = {
-            let mut pools = self.pools.lock().await;
-            let keys: Vec<String> = pools
-                .keys()
-                .filter(|key| key.starts_with(&prefix))
-                .cloned()
-                .collect();
-            keys.into_iter()
-                .filter_map(|key| pools.remove(&key))
-                .collect()
-        };
-        for pool in pools {
+        for pool in self.take_profile(profile_id) {
             pool.close().await;
         }
     }
 
     pub async fn close_all(&self) {
-        let pools: Vec<MySqlPool> = self.pools.lock().await.drain().map(|(_, p)| p).collect();
+        let pools: Vec<MySqlPool> = { self.lock_pools().drain().map(|(_, p)| p).collect() };
         for pool in pools {
             pool.close().await;
         }
@@ -161,4 +210,28 @@ impl PoolManager {
 /// Check that a pool can answer `SELECT 1`.
 pub async fn test_connection(pool: &MySqlPool) -> bool {
     sqlx::query("SELECT 1").fetch_one(pool).await.is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> ConnectionProfile {
+        ConnectionProfile {
+            id: "no-pool".to_string(),
+            name: "No pool".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            database: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_pool_is_absent_before_connecting() {
+        let manager = PoolManager::new();
+        let profile = profile();
+        assert!(manager.cached_pool(&profile, None).await.is_none());
+        assert!(!manager.check_cached_connection(&profile, None).await);
+    }
 }

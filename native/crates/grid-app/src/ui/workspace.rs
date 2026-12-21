@@ -1,0 +1,950 @@
+//! Workspace shell: sidebar schema tree, tab strip, content area, and
+//! connection status. Table browsing and the SQL editor arrive in later
+//! phases; their tabs show a placeholder here.
+
+use iced::widget::scrollable::{Direction, Scrollbar};
+use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
+use iced::{Alignment, Element, Fill, Length, Padding};
+
+use crate::app::Message;
+use crate::state::workspace::{TabKind, WorkspaceState, WorkspaceStatus, WorkspaceTab};
+use crate::theme;
+
+pub const SCHEMA_SEARCH_ID: &str = "workspace-schema-search";
+
+const SIDEBAR_WIDTH: f32 = 280.0;
+const HEADER_HEIGHT: f32 = 52.0;
+const TAB_STRIP_HEIGHT: f32 = 48.0;
+const TAB_HEIGHT: f32 = 47.5;
+const STATUS_BAR_HEIGHT: f32 = 26.0;
+
+pub fn view(state: &WorkspaceState) -> Element<'_, Message> {
+    let body = workspace_body(state);
+    container(
+        column![header(state), hline(), body, hline(), status_bar(state),]
+            .width(Fill)
+            .height(Fill),
+    )
+    .width(Fill)
+    .height(Fill)
+    .style(theme::app_background)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------
+
+fn header(state: &WorkspaceState) -> Element<'_, Message> {
+    let back = button(
+        text("← CONNECTIONS")
+            .font(theme::MONO_MEDIUM)
+            .size(9.5)
+            .color(theme::WOOD_ASH),
+    )
+    .on_press(Message::BackToConnections)
+    .style(theme::ghost_button)
+    .padding([5, 10]);
+
+    let sidebar_label = if state.sidebar_visible {
+        "HIDE SIDEBAR"
+    } else {
+        "SHOW SIDEBAR"
+    };
+    let sidebar_toggle = button(
+        text(sidebar_label)
+            .font(theme::MONO_MEDIUM)
+            .size(9.5)
+            .color(theme::WOOD_ASH),
+    )
+    .on_press(Message::ToggleSidebar)
+    .style(theme::ghost_button)
+    .padding([5, 10]);
+
+    let profile = &state.profile;
+    let header_row = row![
+        back,
+        sidebar_toggle,
+        text("GRID")
+            .font(theme::MONO_BOLD)
+            .size(13.0)
+            .color(theme::SUMI_INK),
+        container(
+            text("MYSQL")
+                .font(theme::MONO_MEDIUM)
+                .size(8.5)
+                .color(theme::WOOD_ASH)
+        )
+        .padding([2, 6])
+        .style(theme::badge),
+        text(profile.name.as_str())
+            .font(theme::SANS_SEMIBOLD)
+            .size(13.0)
+            .color(theme::SUMI_INK),
+        text(format!("{}:{}", profile.host, profile.port))
+            .font(theme::MONO)
+            .size(10.0)
+            .color(theme::WOOD_ASH),
+        Space::new().width(Length::Fill),
+        connection_indicator(state),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+
+    container(header_row)
+        .padding([0, 16])
+        .height(Length::Fixed(HEADER_HEIGHT))
+        .width(Fill)
+        .align_y(Alignment::Center)
+        .style(theme::app_background)
+        .into()
+}
+
+fn connection_indicator(state: &WorkspaceState) -> Element<'_, Message> {
+    let (color, label) = match &state.status {
+        WorkspaceStatus::Connecting => (theme::WOOD_ASH, "CONNECTING…"),
+        WorkspaceStatus::Connected(_) if state.health.alive => (theme::MOSS_GREEN, "CONNECTED"),
+        WorkspaceStatus::Connected(_) if state.health.checking => (theme::WOOD_ASH, "CHECKING…"),
+        WorkspaceStatus::Connected(_) => (theme::TERRACOTTA, "OFFLINE"),
+        WorkspaceStatus::Error(_) => (theme::TERRACOTTA, "OFFLINE"),
+    };
+
+    let mut status_row = row![
+        text("●").size(8.0).color(color),
+        text(label).font(theme::MONO_MEDIUM).size(9.5).color(color),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if matches!(state.status, WorkspaceStatus::Connected(_))
+        && !state.health.alive
+        && !state.health.checking
+    {
+        status_row = status_row.push(
+            button(
+                text("RECONNECT")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.0)
+                    .color(theme::SUMI_INK),
+            )
+            .on_press(Message::WorkspaceRetry)
+            .style(theme::ghost_button)
+            .padding([4, 8]),
+        );
+    }
+
+    status_row.into()
+}
+
+// ---------------------------------------------------------------------------
+// Body: sidebar + main area
+// ---------------------------------------------------------------------------
+
+fn workspace_body(state: &WorkspaceState) -> Element<'_, Message> {
+    let mut body = row![].width(Fill).height(Fill);
+
+    if state.sidebar_visible {
+        body = body
+            .push(
+                container(sidebar(state))
+                    .width(Length::Fixed(SIDEBAR_WIDTH))
+                    .height(Fill)
+                    .style(theme::sidebar_background),
+            )
+            .push(
+                container(Space::new().width(Length::Fixed(1.0)).height(Fill))
+                    .width(Length::Fixed(1.0))
+                    .height(Fill)
+                    .style(theme::hairline_fill),
+            );
+    }
+
+    body.push(
+        container(main_area(state))
+            .width(Fill)
+            .height(Fill)
+            .style(theme::app_background),
+    )
+    .into()
+}
+
+fn main_area(state: &WorkspaceState) -> Element<'_, Message> {
+    let mut main = column![tabs_bar(state)].width(Fill).height(Fill);
+
+    if let WorkspaceStatus::Error(error) = &state.status {
+        main = main.push(connection_error_view(state, error));
+        return main.into();
+    }
+
+    if matches!(state.status, WorkspaceStatus::Connected(_)) && !state.health.alive {
+        main = main.push(offline_banner());
+    }
+
+    let content = match state.active_tab() {
+        Some(tab) => tab_placeholder(tab),
+        None => empty_workspace(),
+    };
+    main = main.push(content);
+    main.into()
+}
+
+fn offline_banner() -> Element<'static, Message> {
+    container(
+        row![
+            text("●").size(8.0).color(theme::TERRACOTTA),
+            text("CONNECTION LOST")
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::TERRACOTTA),
+            text("Heartbeat failed. Reconnect to continue browsing.")
+                .font(theme::SANS)
+                .size(12.0)
+                .color(theme::WOOD_ASH),
+            Space::new().width(Length::Fill),
+            button(
+                text("RECONNECT")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.0)
+                    .color(theme::SUMI_INK),
+            )
+            .on_press(Message::WorkspaceRetry)
+            .style(theme::outline_button)
+            .padding([4, 10]),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 16])
+    .height(Length::Fixed(38.0))
+    .width(Fill)
+    .align_y(Alignment::Center)
+    .style(theme::offline_banner)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Tab strip
+// ---------------------------------------------------------------------------
+
+fn tabs_bar(state: &WorkspaceState) -> Element<'_, Message> {
+    let mut strip = row![]
+        .height(Length::Fixed(TAB_HEIGHT))
+        .align_y(Alignment::Center);
+    for tab in &state.tabs {
+        let active = state.active_tab.as_deref() == Some(tab.id.as_str());
+        strip = strip.push(tab_item(tab, active));
+    }
+
+    let inner: Element<'_, Message> = if state.tabs.is_empty() {
+        Space::new().width(Fill).height(Fill).into()
+    } else {
+        scrollable(strip)
+            .direction(Direction::Horizontal(Scrollbar::hidden()))
+            .width(Fill)
+            .height(Fill)
+            .into()
+    };
+
+    column![
+        container(inner)
+            .width(Fill)
+            .height(Length::Fixed(TAB_HEIGHT))
+            .style(theme::tab_strip_background),
+        hline(),
+    ]
+    .width(Fill)
+    .height(Length::Fixed(TAB_STRIP_HEIGHT))
+    .into()
+}
+
+fn tab_item(tab: &WorkspaceTab, active: bool) -> Element<'_, Message> {
+    let text_color = if active {
+        theme::SUMI_INK
+    } else {
+        theme::WOOD_ASH
+    };
+
+    let select = button(
+        row![
+            container(
+                text(tab.badge())
+                    .font(theme::MONO_MEDIUM)
+                    .size(7.5)
+                    .color(theme::WOOD_ASH)
+            )
+            .padding([2, 4])
+            .style(theme::badge),
+            text(tab.title.as_str())
+                .font(if active {
+                    theme::SANS_SEMIBOLD
+                } else {
+                    theme::SANS
+                })
+                .size(13.0)
+                .color(text_color),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SelectTab(tab.id.clone()))
+    .style(move |theme, status| theme::tab_item_button(theme, status, active))
+    .padding([0, 10]);
+
+    let close = button(
+        text("×")
+            .font(theme::MONO_MEDIUM)
+            .size(12.0)
+            .color(text_color),
+    )
+    .on_press(Message::CloseTab(tab.id.clone()))
+    .style(theme::ghost_button)
+    .padding([4, 8]);
+
+    let accent: Element<'_, Message> = if active {
+        container(Space::new().width(Fill).height(Length::Fixed(2.0)))
+            .width(Fill)
+            .height(Length::Fixed(2.0))
+            .style(theme::accent_fill)
+            .into()
+    } else {
+        Space::new().width(Fill).height(Length::Fixed(2.0)).into()
+    };
+
+    container(
+        column![
+            accent,
+            container(row![select, close].align_y(Alignment::Center))
+                .height(Length::Fixed(TAB_HEIGHT - 2.0))
+                .align_y(Alignment::Center),
+        ]
+        .width(Length::Shrink),
+    )
+    .height(Length::Fixed(TAB_HEIGHT))
+    .style(theme::tab_surface(active))
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+
+fn sidebar(state: &WorkspaceState) -> Element<'_, Message> {
+    let search_value = state.schema.search.as_str();
+    let search_input = text_input("Search databases or tables…", search_value)
+        .id(SCHEMA_SEARCH_ID)
+        .on_input(Message::SchemaSearchChanged)
+        .style(theme::search_input_style)
+        .font(theme::SANS)
+        .size(12.5)
+        .padding([8, 10])
+        .width(Fill);
+
+    let search_trailing: Element<'_, Message> = if state.schema.search.is_empty() {
+        container(
+            text("/")
+                .font(theme::MONO_BOLD)
+                .size(10.0)
+                .color(theme::WOOD_ASH),
+        )
+        .padding([3, 6])
+        .style(theme::badge)
+        .into()
+    } else {
+        button(
+            text("×")
+                .font(theme::MONO_MEDIUM)
+                .size(12.0)
+                .color(theme::WOOD_ASH),
+        )
+        .on_press(Message::SchemaSearchClear)
+        .style(theme::ghost_button)
+        .padding([4, 8])
+        .into()
+    };
+
+    let search_row = row![search_input, search_trailing]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Fill);
+
+    let new_query = button(
+        row![
+            container(
+                text("SQL")
+                    .font(theme::MONO_MEDIUM)
+                    .size(7.5)
+                    .color(theme::WOOD_ASH)
+            )
+            .padding([2, 4])
+            .style(theme::badge),
+            text("New Query")
+                .font(theme::SANS_SEMIBOLD)
+                .size(13.0)
+                .color(theme::SUMI_INK),
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(10)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::OpenQueryTab)
+    .style(|theme, status| theme::sidebar_item(theme, status, false))
+    .padding([8, 8])
+    .width(Fill);
+
+    let can_refresh =
+        matches!(state.status, WorkspaceStatus::Connected(_)) && !state.schema.loading;
+    let refresh_label = if state.schema.loading {
+        "LOADING…"
+    } else {
+        "REFRESH"
+    };
+    let refresh_color = if can_refresh {
+        theme::WOOD_ASH
+    } else {
+        theme::HINT
+    };
+    let databases_header = row![
+        text("DATABASES")
+            .font(theme::MONO_MEDIUM)
+            .size(9.5)
+            .color(theme::WOOD_ASH),
+        Space::new().width(Length::Fill),
+        button(
+            text(refresh_label)
+                .font(theme::MONO_MEDIUM)
+                .size(8.5)
+                .color(refresh_color)
+        )
+        .on_press_maybe(can_refresh.then_some(Message::SchemaRefresh))
+        .style(theme::ghost_button)
+        .padding([2, 6]),
+    ]
+    .align_y(Alignment::Center);
+
+    let top = container(
+        column![
+            search_row,
+            Space::new().height(Length::Fixed(14.0)),
+            new_query,
+            Space::new().height(Length::Fixed(14.0)),
+            databases_header,
+        ]
+        .width(Fill),
+    )
+    .padding(Padding::new(16.0).top(16.0).bottom(8.0))
+    .width(Fill);
+
+    let body: Element<'_, Message> = if matches!(state.status, WorkspaceStatus::Error(_)) {
+        sidebar_note("OFFLINE", "Reconnect to load the database schema.")
+    } else if state.schema.loading {
+        schema_skeleton()
+    } else if let Some(error) = &state.schema.error {
+        schema_error_panel(error)
+    } else if state.schema.databases.is_empty() {
+        sidebar_note(
+            "NO DATABASES",
+            "This server exposes no accessible databases.",
+        )
+    } else {
+        let visible = state.schema.visible_databases();
+        if visible.is_empty() {
+            sidebar_note(
+                "NO MATCHES",
+                "No databases or tables match the current search.",
+            )
+        } else {
+            scrollable(schema_tree(state, &visible))
+                .width(Fill)
+                .height(Fill)
+                .into()
+        }
+    };
+
+    let root = column![top, body].width(Fill).height(Fill);
+    container(root)
+        .width(Fill)
+        .height(Fill)
+        .style(theme::sidebar_background)
+        .into()
+}
+
+fn schema_tree<'a>(
+    state: &'a WorkspaceState,
+    visible: &[crate::state::workspace::VisibleDatabase<'a>],
+) -> Element<'a, Message> {
+    let mut list = column![].spacing(1).width(Fill);
+
+    for entry in visible {
+        let database = entry.database.name.as_str();
+        let expanded = state.schema.is_expanded(database);
+
+        let header = button(
+            row![
+                text(if expanded { "v" } else { ">" })
+                    .font(theme::MONO_MEDIUM)
+                    .size(10.0)
+                    .color(theme::WOOD_ASH)
+                    .width(Length::Fixed(12.0)),
+                text(database)
+                    .font(theme::SANS_SEMIBOLD)
+                    .size(13.0)
+                    .color(theme::SUMI_INK)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                Space::new().width(Length::Fill),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center),
+        )
+        .on_press(Message::SchemaToggleDatabase(database.to_string()))
+        .style(|theme, status| theme::sidebar_item(theme, status, false))
+        .padding([6, 6])
+        .width(Fill);
+
+        list = list.push(
+            container(header)
+                .padding(Padding::new(0.0).left(8.0).right(8.0))
+                .width(Fill),
+        );
+
+        if !expanded {
+            continue;
+        }
+
+        if entry.tables.is_empty() {
+            list = list.push(
+                container(
+                    text("No tables")
+                        .font(theme::SANS)
+                        .size(11.5)
+                        .color(theme::HINT),
+                )
+                .padding(Padding::new(0.0).left(34.0).right(8.0).top(3.0).bottom(6.0))
+                .width(Fill),
+            );
+            continue;
+        }
+
+        for table in &entry.tables {
+            let selected = state
+                .active_tab()
+                .is_some_and(|tab| tab.table_target() == Some((database, *table)));
+
+            let table_button = button(
+                row![
+                    text("TBL")
+                        .font(theme::MONO_MEDIUM)
+                        .size(7.5)
+                        .color(if selected {
+                            theme::WOOD_ASH
+                        } else {
+                            theme::HINT
+                        })
+                        .width(Length::Fixed(24.0)),
+                    text(*table)
+                        .font(theme::SANS)
+                        .size(12.5)
+                        .color(theme::SUMI_INK)
+                        .wrapping(iced::widget::text::Wrapping::None),
+                    Space::new().width(Length::Fill),
+                ]
+                .spacing(4)
+                .align_y(Alignment::Center),
+            )
+            .on_press(Message::OpenTableTab {
+                database: database.to_string(),
+                table: (*table).to_string(),
+            })
+            .style(move |theme, status| theme::sidebar_item(theme, status, selected))
+            .padding([5, 6])
+            .width(Fill);
+
+            list = list.push(
+                container(table_button)
+                    .padding(Padding::new(0.0).left(26.0).right(8.0))
+                    .width(Fill)
+                    .clip(true),
+            );
+        }
+    }
+
+    container(list)
+        .width(Fill)
+        .padding(Padding::new(0.0).top(2.0).bottom(12.0))
+        .into()
+}
+
+fn schema_skeleton() -> Element<'static, Message> {
+    let bar = |width: f32| -> Element<'static, Message> {
+        container(Space::new())
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(9.0))
+            .style(theme::skeleton_bar)
+            .into()
+    };
+
+    container(
+        column![
+            text("LOADING SCHEMA…")
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::WOOD_ASH),
+            Space::new().height(Length::Fixed(16.0)),
+            row![bar(12.0), bar(130.0)].spacing(8),
+            Space::new().height(Length::Fixed(12.0)),
+            row![bar(12.0), bar(100.0)].spacing(8),
+            Space::new().height(Length::Fixed(12.0)),
+            row![bar(12.0), bar(158.0)].spacing(8),
+            Space::new().height(Length::Fixed(12.0)),
+            row![bar(12.0), bar(118.0)].spacing(8),
+            Space::new().height(Length::Fixed(12.0)),
+            row![bar(12.0), bar(142.0)].spacing(8),
+        ]
+        .width(Fill),
+    )
+    .padding(16)
+    .width(Fill)
+    .into()
+}
+
+fn sidebar_note(title: &'static str, hint: &'static str) -> Element<'static, Message> {
+    container(
+        column![
+            text(title)
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::WOOD_ASH),
+            text(hint)
+                .font(theme::SANS)
+                .size(12.0)
+                .color(theme::WOOD_ASH),
+        ]
+        .spacing(6)
+        .width(Fill),
+    )
+    .padding(16)
+    .width(Fill)
+    .into()
+}
+
+fn schema_error_panel(error: &str) -> Element<'_, Message> {
+    container(
+        column![
+            text("COULD NOT LOAD SCHEMA")
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::TERRACOTTA),
+            text(error)
+                .font(theme::MONO)
+                .size(10.5)
+                .color(theme::SUMI_INK)
+                .width(Fill),
+            button(
+                text("RETRY")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.0)
+                    .color(theme::SUMI_INK),
+            )
+            .on_press(Message::SchemaRefresh)
+            .style(theme::outline_button)
+            .padding([6, 12]),
+        ]
+        .spacing(10)
+        .width(Fill),
+    )
+    .padding(16)
+    .width(Fill)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Main content states
+// ---------------------------------------------------------------------------
+
+fn connection_error_view<'a>(state: &'a WorkspaceState, error: &'a str) -> Element<'a, Message> {
+    let profile = &state.profile;
+    let card = container(
+        column![
+            text("CONNECTION FAILED")
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::TERRACOTTA),
+            text(profile.name.as_str())
+                .font(theme::SANS_SEMIBOLD)
+                .size(18.0)
+                .color(theme::SUMI_INK),
+            text(format!(
+                "{}@{}:{}",
+                profile.user, profile.host, profile.port
+            ))
+            .font(theme::MONO)
+            .size(10.5)
+            .color(theme::WOOD_ASH),
+            container(
+                text(error)
+                    .font(theme::MONO)
+                    .size(11.0)
+                    .color(theme::SUMI_INK)
+                    .width(Fill),
+            )
+            .padding(12)
+            .width(Fill)
+            .style(theme::error_card),
+            row![
+                button(
+                    text("RETRY")
+                        .font(theme::MONO_MEDIUM)
+                        .size(9.5)
+                        .color(theme::SUMI_INK),
+                )
+                .on_press(Message::WorkspaceRetry)
+                .style(theme::outline_button)
+                .padding([8, 14]),
+                button(
+                    text("BACK TO CONNECTIONS")
+                        .font(theme::MONO_MEDIUM)
+                        .size(9.5)
+                        .color(theme::WOOD_ASH),
+                )
+                .on_press(Message::BackToConnections)
+                .style(theme::ghost_button)
+                .padding([8, 14]),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(12)
+        .width(Fill),
+    )
+    .padding(24)
+    .width(Fill)
+    .max_width(560)
+    .style(theme::card);
+
+    container(card)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(24)
+        .into()
+}
+
+fn empty_workspace() -> Element<'static, Message> {
+    let red_rule = container(
+        Space::new()
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(1.0)),
+    )
+    .width(Length::Fixed(40.0))
+    .height(Length::Fixed(1.0))
+    .style(theme::accent_fill);
+
+    let panel = column![
+        text("GRID")
+            .font(theme::MONO_BOLD)
+            .size(18.0)
+            .color(theme::MUJI_RED),
+        Space::new().height(Length::Fixed(8.0)),
+        text("Minimalist database workspace built for speed and visual clarity.")
+            .font(theme::SANS)
+            .size(13.0)
+            .color(theme::WOOD_ASH),
+        Space::new().height(Length::Fixed(24.0)),
+        red_rule,
+        Space::new().height(Length::Fixed(24.0)),
+        section_label("QUICK ACTIONS"),
+        Space::new().height(Length::Fixed(10.0)),
+        shortcut_row("Click a table", "to browse data"),
+        shortcut_row("Click 'New Query'", "to write custom SQL"),
+        Space::new().height(Length::Fixed(16.0)),
+        section_label("KEYBOARD SHORTCUTS"),
+        Space::new().height(Length::Fixed(10.0)),
+        shortcut_row("Cmd/Ctrl + B", "Toggle sidebar"),
+        shortcut_row("/ or Cmd/Ctrl + F", "Focus sidebar search"),
+        shortcut_row("Cmd/Ctrl + R", "Refresh schema"),
+    ]
+    .spacing(0)
+    .width(Length::Fixed(360.0))
+    .align_x(Alignment::Start);
+
+    container(panel)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(32)
+        .into()
+}
+
+fn tab_placeholder(tab: &WorkspaceTab) -> Element<'_, Message> {
+    let (kicker, title, detail): (&str, String, String) = match &tab.kind {
+        TabKind::Table { database, table } => (
+            "TABLE",
+            table.clone(),
+            format!("{database}.{table} — table browsing arrives in the next phase."),
+        ),
+        TabKind::Query { .. } => {
+            let database = tab.database();
+            (
+                "QUERY",
+                "New Query".to_string(),
+                if database.is_empty() {
+                    "Custom SQL — the query editor arrives in a later phase.".to_string()
+                } else {
+                    format!("{database} — the query editor arrives in a later phase.")
+                },
+            )
+        }
+    };
+
+    let card = container(
+        column![
+            text(kicker)
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::WOOD_ASH),
+            text(title)
+                .font(theme::SANS_SEMIBOLD)
+                .size(20.0)
+                .color(theme::SUMI_INK),
+            text(detail)
+                .font(theme::MONO)
+                .size(11.0)
+                .color(theme::WOOD_ASH)
+                .width(Fill),
+        ]
+        .spacing(8)
+        .width(Fill),
+    )
+    .padding(24)
+    .width(Fill)
+    .max_width(560)
+    .style(theme::card);
+
+    container(card)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(24)
+        .into()
+}
+
+// ---------------------------------------------------------------------------
+// Status bar
+// ---------------------------------------------------------------------------
+
+fn status_bar(state: &WorkspaceState) -> Element<'_, Message> {
+    let (dot_color, label) = match &state.status {
+        WorkspaceStatus::Connecting => (theme::WOOD_ASH, "CONNECTING…"),
+        WorkspaceStatus::Connected(_) if state.health.alive => (theme::MOSS_GREEN, "CONNECTED"),
+        WorkspaceStatus::Connected(_) if state.health.checking => (theme::WOOD_ASH, "CHECKING…"),
+        WorkspaceStatus::Connected(_) => (theme::TERRACOTTA, "OFFLINE"),
+        WorkspaceStatus::Error(_) => (theme::TERRACOTTA, "OFFLINE"),
+    };
+
+    let mut left = row![
+        text("●").size(7.0).color(dot_color),
+        text(label)
+            .font(theme::MONO_MEDIUM)
+            .size(9.0)
+            .color(dot_color),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    if let WorkspaceStatus::Connected(version) = &state.status {
+        left = left.push(
+            text(format!("MySQL {version}"))
+                .font(theme::MONO)
+                .size(9.0)
+                .color(theme::SUMI_INK),
+        );
+    }
+
+    let profile = &state.profile;
+    let mut profile_text = format!("{}@{}:{}", profile.user, profile.host, profile.port);
+    if let Some(database) = &profile.database {
+        profile_text.push_str(&format!(" · {database}"));
+    }
+    left = left.push(
+        text(profile_text)
+            .font(theme::MONO)
+            .size(9.0)
+            .color(theme::WOOD_ASH),
+    );
+
+    let schema_summary = if matches!(state.status, WorkspaceStatus::Error(_)) {
+        String::from("OFFLINE")
+    } else if state.schema.loading {
+        String::from("LOADING SCHEMA…")
+    } else if state.schema.error.is_some() {
+        String::from("SCHEMA ERROR")
+    } else {
+        let (databases, tables) = state.schema_counts();
+        format!(
+            "{databases} DATABASE{} · {tables} TABLE{}",
+            if databases == 1 { "" } else { "S" },
+            if tables == 1 { "" } else { "S" },
+        )
+    };
+
+    container(
+        row![
+            left,
+            Space::new().width(Length::Fill),
+            text(schema_summary)
+                .font(theme::MONO_MEDIUM)
+                .size(9.0)
+                .color(theme::WOOD_ASH),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 16])
+    .height(Length::Fixed(STATUS_BAR_HEIGHT))
+    .width(Fill)
+    .align_y(Alignment::Center)
+    .style(theme::status_bar)
+    .into()
+}
+
+// ---------------------------------------------------------------------------
+// Shared bits
+// ---------------------------------------------------------------------------
+
+fn section_label(label: &'static str) -> Element<'static, Message> {
+    text(label)
+        .font(theme::MONO_MEDIUM)
+        .size(9.5)
+        .color(theme::WOOD_ASH)
+        .into()
+}
+
+fn shortcut_row(trigger: &'static str, description: &'static str) -> Element<'static, Message> {
+    row![
+        container(
+            text(trigger)
+                .font(theme::MONO_MEDIUM)
+                .size(10.0)
+                .color(theme::SUMI_INK)
+        )
+        .padding([2, 6])
+        .style(theme::badge),
+        text(description)
+            .font(theme::SANS)
+            .size(12.0)
+            .color(theme::WOOD_ASH),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn hline() -> Element<'static, Message> {
+    container(Space::new().width(Length::Fill).height(Length::Fixed(0.5)))
+        .width(Fill)
+        .height(Length::Fixed(0.5))
+        .style(theme::hairline_fill)
+        .into()
+}

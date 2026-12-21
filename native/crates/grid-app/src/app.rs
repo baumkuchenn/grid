@@ -4,15 +4,16 @@ use std::time::{Duration, Instant};
 
 use grid_core::{
     default_legacy_path, ConnectionProfile, KeyringStore, LegacyImportReport, PoolManager,
-    ProfileStore, SecretStore,
+    ProfileStore, SchemaOverview, SecretStore,
 };
-use iced::widget::{button, column, container, operation, row, stack, text, Space};
-use iced::{event, keyboard, Alignment, Element, Fill, Length, Subscription, Task, Theme};
+use iced::widget::{container, operation, row, stack, text, Space};
+use iced::{event, keyboard, time, Alignment, Element, Fill, Subscription, Task, Theme};
 
 use crate::state::connections::{
     self, ConnectionForm, ConnectionTest, ConnectionsModal, ConnectionsState, FormField,
     InitialLoad,
 };
+use crate::state::workspace::{self, WorkspaceState, WorkspaceStatus};
 use crate::theme;
 use crate::ui;
 
@@ -32,19 +33,6 @@ pub struct Toast {
     pub id: u64,
     pub success: bool,
     pub message: String,
-}
-
-#[derive(Debug, Clone)]
-pub enum WorkspaceStatus {
-    Connecting,
-    Connected(String),
-    Error(String),
-}
-
-#[derive(Debug, Clone)]
-pub struct WorkspaceState {
-    pub profile: ConnectionProfile,
-    pub status: WorkspaceStatus,
 }
 
 #[derive(Debug, Clone)]
@@ -85,14 +73,46 @@ pub enum Message {
     ImportConfirm,
     ImportFinished(Result<(Vec<ConnectionProfile>, LegacyImportReport), String>),
 
-    // Workspace
+    // Workspace connection / heartbeat
     OpenConnection(String),
     BackToConnections,
     WorkspaceConnected {
+        session_id: u64,
         profile_id: String,
+        epoch: u64,
         result: Result<String, String>,
     },
     WorkspaceRetry,
+    WorkspaceHeartbeat,
+    WorkspaceHeartbeatFinished {
+        session_id: u64,
+        epoch: u64,
+        seq: u64,
+        alive: bool,
+    },
+
+    // Workspace schema / sidebar
+    WorkspaceSchemaLoaded {
+        session_id: u64,
+        request_id: u64,
+        result: Result<SchemaOverview, String>,
+    },
+    SchemaRefresh,
+    SchemaSearchChanged(String),
+    SchemaSearchClear,
+    SchemaToggleDatabase(String),
+
+    // Workspace tabs / shortcuts
+    OpenTableTab {
+        database: String,
+        table: String,
+    },
+    OpenQueryTab,
+    SelectTab(String),
+    CloseTab(String),
+    ToggleSidebar,
+    FocusSchemaSearch,
+    RefreshWorkspace,
 
     // Toast / keyboard
     DismissToast(u64),
@@ -114,6 +134,8 @@ pub struct GridApp {
     toast_seq: u64,
     /// Guards `FormTestFinished` against a closed/replaced form.
     form_test_seq: u64,
+    /// Monotonic workspace session id used to drop stale async results.
+    workspace_session_seq: u64,
     first_frame_ms: Option<f64>,
 }
 
@@ -137,6 +159,7 @@ impl GridApp {
             toast: None,
             toast_seq: 0,
             form_test_seq: 0,
+            workspace_session_seq: 0,
             first_frame_ms: None,
         };
 
@@ -152,20 +175,20 @@ impl GridApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        event::listen_raw(|event, _status, _window| match event {
-            event::Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Named(keyboard::key::Named::Escape),
-                ..
-            }) => Some(Message::Escape),
-            event::Event::Window(iced::window::Event::RedrawRequested(instant)) => {
-                if FIRST_REDRAW_SEEN.swap(true, AtomicOrdering::Relaxed) {
-                    None
-                } else {
-                    Some(Message::FirstFrame(instant))
-                }
-            }
-            _ => None,
-        })
+        let mut subscriptions = vec![event::listen_raw(app_event)];
+
+        // The 15s heartbeat only exists while a connected workspace is open;
+        // dropping the workspace (or switching status) removes the timer.
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| matches!(workspace.status, WorkspaceStatus::Connected(_)))
+        {
+            subscriptions
+                .push(time::every(Duration::from_secs(15)).map(|_| Message::WorkspaceHeartbeat));
+        }
+
+        Subscription::batch(subscriptions)
     }
 
     fn show_toast(&mut self, success: bool, message: impl Into<String>) -> Task<Message> {
@@ -189,23 +212,59 @@ impl GridApp {
         let Some(workspace) = self.workspace.as_mut() else {
             return Task::none();
         };
-        workspace.status = WorkspaceStatus::Connecting;
+        // `WorkspaceState::new` starts at epoch 0 with `Connecting`; any later
+        // Connecting state means a connect task is already in flight.
+        if matches!(workspace.status, WorkspaceStatus::Connecting) && workspace.connection_epoch > 0
+        {
+            return Task::none();
+        }
+        let epoch = workspace.begin_connect();
+        let session_id = workspace.session_id;
         let profile = workspace.profile.clone();
         let profile_id = profile.id.clone();
         Task::perform(
             connections::connect_profile(self.pool.clone(), self.secrets.clone(), profile),
             move |result| Message::WorkspaceConnected {
+                session_id,
                 profile_id: profile_id.clone(),
+                epoch,
+                result,
+            },
+        )
+    }
+
+    fn start_schema_load(&mut self) -> Task<Message> {
+        let Some(workspace) = self.workspace.as_mut() else {
+            return Task::none();
+        };
+        if !matches!(workspace.status, WorkspaceStatus::Connected(_)) {
+            return Task::none();
+        }
+        let request_id = workspace.begin_schema_load();
+        let session_id = workspace.session_id;
+        let profile = workspace.profile.clone();
+        Task::perform(
+            workspace::load_schema(self.pool.clone(), profile),
+            move |result| Message::WorkspaceSchemaLoaded {
+                session_id,
+                request_id,
                 result,
             },
         )
     }
 
     fn close_profile_pools(&self, profile_id: String) -> Task<Message> {
-        let pool = self.pool.clone();
+        // Detach synchronously so reopening the same profile cannot race a
+        // still-running close task for the previous session.
+        let pools = self.pool.take_profile(&profile_id);
+        if pools.is_empty() {
+            return Task::none();
+        }
         Task::perform(
             async move {
-                pool.close_profile(&profile_id).await;
+                for pool in pools {
+                    pool.close().await;
+                }
             },
             |_| Message::Noop,
         )
@@ -535,11 +594,10 @@ impl GridApp {
                 let Some(profile) = self.connections.profile(&profile_id).cloned() else {
                     return self.show_toast(false, "That connection no longer exists.");
                 };
+                self.workspace_session_seq = self.workspace_session_seq.wrapping_add(1);
+                let session_id = self.workspace_session_seq;
                 self.screen = Screen::Workspace;
-                self.workspace = Some(WorkspaceState {
-                    profile,
-                    status: WorkspaceStatus::Connecting,
-                });
+                self.workspace = Some(WorkspaceState::new(session_id, profile));
                 self.start_workspace_connect()
             }
             Message::BackToConnections => {
@@ -550,25 +608,194 @@ impl GridApp {
                     None => Task::none(),
                 }
             }
-            Message::WorkspaceConnected { profile_id, result } => {
-                let Some(workspace) = self.workspace.as_mut() else {
-                    return Task::none();
-                };
-                if workspace.profile.id != profile_id {
+            Message::WorkspaceConnected {
+                session_id,
+                profile_id,
+                epoch,
+                result,
+            } => {
+                let matches = self.workspace.as_ref().is_some_and(|workspace| {
+                    workspace.session_id == session_id
+                        && workspace.connection_epoch == epoch
+                        && workspace.profile.id == profile_id
+                });
+                if !matches {
+                    // A connect attempt finished after the workspace was
+                    // closed/replaced: drop any pool it created unless the
+                    // same profile is currently open again.
+                    let profile_in_use = self
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.profile.id == profile_id);
+                    if !profile_in_use && result.is_ok() {
+                        return self.close_profile_pools(profile_id);
+                    }
                     return Task::none();
                 }
+
                 match result {
                     Ok(server_version) => {
-                        workspace.status = WorkspaceStatus::Connected(server_version);
-                        Task::none()
+                        if let Some(workspace) = self.workspace.as_mut() {
+                            workspace.mark_connected(server_version);
+                        }
+                        self.start_schema_load()
                     }
                     Err(error) => {
-                        workspace.status = WorkspaceStatus::Error(error);
+                        if let Some(workspace) = self.workspace.as_mut() {
+                            workspace.mark_connect_error(error);
+                        }
                         self.close_profile_pools(profile_id)
                     }
                 }
             }
             Message::WorkspaceRetry => self.start_workspace_connect(),
+            Message::WorkspaceHeartbeat => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if !matches!(workspace.status, WorkspaceStatus::Connected(_))
+                    || workspace.health.checking
+                {
+                    return Task::none();
+                }
+                workspace.health.checking = true;
+                workspace.heartbeat_seq = workspace.heartbeat_seq.wrapping_add(1);
+                let session_id = workspace.session_id;
+                let epoch = workspace.connection_epoch;
+                let seq = workspace.heartbeat_seq;
+                let profile = workspace.profile.clone();
+                Task::perform(
+                    workspace::heartbeat(self.pool.clone(), profile),
+                    move |alive| Message::WorkspaceHeartbeatFinished {
+                        session_id,
+                        epoch,
+                        seq,
+                        alive,
+                    },
+                )
+            }
+            Message::WorkspaceHeartbeatFinished {
+                session_id,
+                epoch,
+                seq,
+                alive,
+            } => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if workspace.session_id != session_id
+                    || workspace.connection_epoch != epoch
+                    || workspace.heartbeat_seq != seq
+                {
+                    return Task::none();
+                }
+                workspace.health.checking = false;
+                workspace.health.alive = alive;
+                Task::none()
+            }
+            Message::WorkspaceSchemaLoaded {
+                session_id,
+                request_id,
+                result,
+            } => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if workspace.session_id != session_id {
+                    return Task::none();
+                }
+                workspace.apply_schema_result(request_id, result);
+                Task::none()
+            }
+            Message::SchemaRefresh => {
+                let can_refresh = self.workspace.as_ref().is_some_and(|workspace| {
+                    matches!(workspace.status, WorkspaceStatus::Connected(_))
+                });
+                if can_refresh {
+                    self.start_schema_load()
+                } else {
+                    Task::none()
+                }
+            }
+            Message::SchemaSearchChanged(value) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.schema.set_search(value);
+                }
+                Task::none()
+            }
+            Message::SchemaSearchClear => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.schema.clear_search();
+                }
+                Task::none()
+            }
+            Message::SchemaToggleDatabase(database) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.schema.toggle_database(&database);
+                }
+                Task::none()
+            }
+            Message::OpenTableTab { database, table } => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.open_table_tab(&database, &table);
+                }
+                Task::none()
+            }
+            Message::OpenQueryTab => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.open_query_tab();
+                }
+                Task::none()
+            }
+            Message::SelectTab(tab_id) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.select_tab(&tab_id);
+                }
+                Task::none()
+            }
+            Message::CloseTab(tab_id) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.close_tab(&tab_id);
+                }
+                Task::none()
+            }
+            Message::ToggleSidebar => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.toggle_sidebar();
+                }
+                Task::none()
+            }
+            Message::FocusSchemaSearch => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if !workspace.sidebar_visible {
+                    workspace.sidebar_visible = true;
+                    // Focus after the newly shown input is laid out.
+                    return Task::done(Message::FocusSchemaSearch);
+                }
+                operation::focus::<Message>(ui::workspace::SCHEMA_SEARCH_ID)
+            }
+            Message::RefreshWorkspace => {
+                let action = {
+                    let Some(workspace) = self.workspace.as_mut() else {
+                        return Task::none();
+                    };
+                    if let Some(tab) = workspace.active_tab_mut() {
+                        tab.invalidate_request();
+                    }
+                    match workspace.status {
+                        WorkspaceStatus::Connected(_) => 1,
+                        WorkspaceStatus::Error(_) => 2,
+                        WorkspaceStatus::Connecting => 0,
+                    }
+                };
+                match action {
+                    1 => self.start_schema_load(),
+                    2 => self.start_workspace_connect(),
+                    _ => Task::none(),
+                }
+            }
 
             Message::DismissToast(id) => {
                 if self.toast.as_ref().is_some_and(|toast| toast.id == id) {
@@ -600,7 +827,12 @@ impl GridApp {
 
         let base: Element<'_, Message> = match self.screen {
             Screen::Connections => ui::connections::view(&self.connections),
-            Screen::Workspace => self.workspace_view(),
+            Screen::Workspace => match &self.workspace {
+                Some(workspace) => ui::workspace::view(workspace),
+                None => container(Space::new().width(Fill).height(Fill))
+                    .style(theme::app_background)
+                    .into(),
+            },
         };
 
         match &self.toast {
@@ -610,154 +842,6 @@ impl GridApp {
                 .into(),
             None => base,
         }
-    }
-
-    fn workspace_view(&self) -> Element<'_, Message> {
-        let Some(workspace) = &self.workspace else {
-            return container(Space::new().width(Fill).height(Fill))
-                .style(theme::app_background)
-                .into();
-        };
-
-        let profile = &workspace.profile;
-        let header = container(
-            row![
-                text("GRID")
-                    .font(theme::MONO_BOLD)
-                    .size(13.0)
-                    .color(theme::SUMI_INK),
-                container(
-                    text("MYSQL")
-                        .font(theme::MONO_MEDIUM)
-                        .size(8.5)
-                        .color(theme::WOOD_ASH)
-                )
-                .padding([2, 6])
-                .style(theme::badge),
-                text(profile.name.as_str())
-                    .font(theme::SANS_SEMIBOLD)
-                    .size(13.0)
-                    .color(theme::SUMI_INK),
-                text(format!("{}:{}", profile.host, profile.port))
-                    .font(theme::MONO)
-                    .size(10.0)
-                    .color(theme::WOOD_ASH),
-                Space::new().width(Length::Fill),
-                button(
-                    text("← CONNECTIONS")
-                        .font(theme::MONO_MEDIUM)
-                        .size(9.5)
-                        .color(theme::WOOD_ASH)
-                )
-                .on_press(Message::BackToConnections)
-                .style(theme::ghost_button)
-                .padding([5, 10]),
-            ]
-            .spacing(10)
-            .align_y(Alignment::Center),
-        )
-        .padding([0, 16])
-        .height(52)
-        .width(Fill)
-        .style(theme::app_background);
-
-        let status: Element<'_, Message> = match &workspace.status {
-            WorkspaceStatus::Connecting => column![
-                status_line(theme::WOOD_ASH, "CONNECTING…"),
-                text(format!(
-                    "Opening a MySQL connection to {}:{} using the saved profile.",
-                    profile.host, profile.port
-                ))
-                .font(theme::SANS)
-                .size(12.5)
-                .color(theme::WOOD_ASH),
-            ]
-            .spacing(10)
-            .into(),
-            WorkspaceStatus::Connected(version) => column![
-                status_line(theme::MOSS_GREEN, "CONNECTED"),
-                text(format!("MySQL {version}"))
-                    .font(theme::MONO)
-                    .size(11.5)
-                    .color(theme::SUMI_INK),
-                text(format!(
-                    "{}@{}:{}",
-                    profile.user, profile.host, profile.port
-                ))
-                .font(theme::MONO)
-                .size(10.5)
-                .color(theme::WOOD_ASH),
-                text(match &profile.database {
-                    Some(database) => format!("Database: {database}"),
-                    None => "Database: server default".to_string(),
-                })
-                .font(theme::MONO)
-                .size(10.5)
-                .color(theme::WOOD_ASH),
-                text("The password was read from the system keyring. Workspace views arrive in the next phases.")
-                    .font(theme::SANS)
-                    .size(12.0)
-                    .color(theme::WOOD_ASH),
-                row![
-                    outline_action("RETRY", Message::WorkspaceRetry),
-                    ghost_action("DISCONNECT", Message::BackToConnections),
-                ]
-                .spacing(8),
-            ]
-            .spacing(10)
-            .into(),
-            WorkspaceStatus::Error(error) => column![
-                status_line(theme::TERRACOTTA, "CONNECTION FAILED"),
-                container(
-                    text(error.as_str())
-                        .font(theme::MONO)
-                        .size(11.0)
-                        .color(theme::SUMI_INK)
-                )
-                .width(Fill)
-                .padding(12)
-                .style(theme::error_card),
-                row![
-                    outline_action("RETRY", Message::WorkspaceRetry),
-                    ghost_action("BACK TO CONNECTIONS", Message::BackToConnections),
-                ]
-                .spacing(8),
-            ]
-            .spacing(12)
-            .into(),
-        };
-
-        let card = container(
-            column![
-                text("WORKSPACE")
-                    .font(theme::MONO_MEDIUM)
-                    .size(10.0)
-                    .color(theme::WOOD_ASH),
-                text(profile.name.as_str())
-                    .font(theme::SANS_SEMIBOLD)
-                    .size(18.0)
-                    .color(theme::SUMI_INK),
-                status,
-            ]
-            .spacing(12),
-        )
-        .padding(24)
-        .max_width(560)
-        .width(Fill)
-        .style(theme::card);
-
-        let body = container(card)
-            .width(Fill)
-            .height(Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .padding(24);
-
-        container(column![header, hline(), body].width(Fill).height(Fill))
-            .width(Fill)
-            .height(Fill)
-            .style(theme::app_background)
-            .into()
     }
 }
 
@@ -800,46 +884,62 @@ fn toast_overlay<'a>(toast: &'a Toast) -> Element<'a, Message> {
         .into()
 }
 
-fn status_line(color: iced::Color, label: &'static str) -> Element<'static, Message> {
-    row![
-        text("●").size(9.0).color(color),
-        text(label).font(theme::MONO_MEDIUM).size(10.0).color(color),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center)
-    .into()
+fn app_event(
+    event: event::Event,
+    status: event::Status,
+    _window: iced::window::Id,
+) -> Option<Message> {
+    match event {
+        event::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+            if matches!(
+                key.as_ref(),
+                keyboard::Key::Named(keyboard::key::Named::Escape)
+            ) {
+                return Some(Message::Escape);
+            }
+            if status == event::Status::Ignored {
+                shortcut_message(&key, modifiers)
+            } else {
+                None
+            }
+        }
+        event::Event::Window(iced::window::Event::RedrawRequested(instant)) => {
+            if FIRST_REDRAW_SEEN.swap(true, AtomicOrdering::Relaxed) {
+                None
+            } else {
+                Some(Message::FirstFrame(instant))
+            }
+        }
+        _ => None,
+    }
 }
 
-fn outline_action(label: &'static str, message: Message) -> Element<'static, Message> {
-    button(
-        text(label)
-            .font(theme::MONO_MEDIUM)
-            .size(9.5)
-            .color(theme::SUMI_INK),
-    )
-    .on_press(message)
-    .style(theme::outline_button)
-    .padding([6, 12])
-    .into()
-}
+fn shortcut_message(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Option<Message> {
+    let keyboard::Key::Character(character) = key.as_ref() else {
+        return None;
+    };
 
-fn ghost_action(label: &'static str, message: Message) -> Element<'static, Message> {
-    button(
-        text(label)
-            .font(theme::MONO_MEDIUM)
-            .size(9.5)
-            .color(theme::WOOD_ASH),
-    )
-    .on_press(message)
-    .style(theme::ghost_button)
-    .padding([6, 12])
-    .into()
-}
+    if character == "/"
+        && !modifiers.command()
+        && !modifiers.control()
+        && !modifiers.logo()
+        && !modifiers.alt()
+    {
+        return Some(Message::FocusSchemaSearch);
+    }
 
-fn hline() -> Element<'static, Message> {
-    container(Space::new().width(Length::Fill).height(Length::Fixed(0.5)))
-        .width(Fill)
-        .height(Length::Fixed(0.5))
-        .style(theme::hairline_fill)
-        .into()
+    let primary = modifiers.command() || modifiers.control() || modifiers.logo();
+    if primary && !modifiers.alt() && !modifiers.shift() {
+        if character.eq_ignore_ascii_case("f") {
+            return Some(Message::FocusSchemaSearch);
+        }
+        if character.eq_ignore_ascii_case("b") {
+            return Some(Message::ToggleSidebar);
+        }
+        if character.eq_ignore_ascii_case("r") {
+            return Some(Message::RefreshWorkspace);
+        }
+    }
+
+    None
 }

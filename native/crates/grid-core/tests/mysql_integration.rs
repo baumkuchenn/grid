@@ -86,6 +86,7 @@ async fn connect_schema_page_query_action_roundtrip() {
             .test_connection(&profile, target.password.as_deref(), None)
             .await
     );
+    assert!(manager.check_cached_connection(&profile, None).await);
 
     // Unsaved-profile probe (Phase 2 test button): throwaway connection,
     // returns server version, does not populate the pool cache.
@@ -242,5 +243,15 @@ async fn connect_schema_page_query_action_roundtrip() {
     execute_action(&pool, &format!("DROP TABLE IF EXISTS {quoted}"), false)
         .await
         .unwrap();
+
+    // Synchronous detach (used when leaving the workspace) forgets the pool
+    // immediately; the caller closes the returned handles off the UI thread.
+    let detached = manager.take_profile(&profile.id);
+    assert_eq!(detached.len(), 1);
+    assert!(manager.cached_pool(&profile, None).await.is_none());
+    assert!(!manager.check_cached_connection(&profile, None).await);
+    for pool in detached {
+        pool.close().await;
+    }
     manager.close_all().await;
 }

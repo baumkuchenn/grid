@@ -235,6 +235,89 @@ pub fn toast_style(success: bool) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
+pub fn accent_fill(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(MUJI_RED.into()),
+        ..Default::default()
+    }
+}
+
+pub fn tab_strip_background(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
+pub fn tab_surface(active: bool) -> impl Fn(&Theme) -> container::Style {
+    move |_theme| container::Style {
+        background: Some(
+            if active {
+                WASHI_CREAM
+            } else {
+                Color::TRANSPARENT
+            }
+            .into(),
+        ),
+        text_color: Some(if active { SUMI_INK } else { WOOD_ASH }),
+        border: Border {
+            color: if active {
+                DIVIDER_CLAY
+            } else {
+                Color::TRANSPARENT
+            },
+            width: if active { HAIRLINE } else { 0.0 },
+            radius: 0.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn tab_item_button(_theme: &Theme, status: button::Status, active: bool) -> button::Style {
+    let background = match status {
+        button::Status::Hovered if !active => Some(Color::from_rgba(1.0, 1.0, 1.0, 0.45).into()),
+        button::Status::Pressed => Some(DIVIDER_CLAY.into()),
+        _ => None,
+    };
+
+    button::Style {
+        background,
+        text_color: if active { SUMI_INK } else { WOOD_ASH },
+        border: Border::default(),
+        shadow: no_shadow(),
+        snap: true,
+    }
+}
+
+pub fn status_bar(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(WOOD_ASH),
+        ..Default::default()
+    }
+}
+
+pub fn skeleton_bar(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(DIVIDER_CLAY.into()),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: 0.0,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn offline_banner(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(0xFB, 0xF3, 0xF1).into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Input styles
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 2 complete (app shell, connections CRUD/test, keyring credentials, legacy import); ready for Phase 3
+**Status:** In progress — Phase 3 complete (workspace shell, schema tree, tabs, heartbeat, shortcuts); ready for Phase 4
 **Last updated:** 2026-12-21
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 2 — App shell, connections, credentials (`[x]` complete 2026-12-21; ready for Phase 3) |
+| Current phase | Phase 3 — Workspace shell, schema, tabs, heartbeat (`[x]` complete 2026-12-21; ready for Phase 4) |
 | Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell (`Screen::{Connections, Workspace}`, minimal Workspace connect-status placeholder) |
+| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell (`state/workspace.rs`, `ui/workspace.rs`: schema sidebar, tabs, heartbeat, shortcuts, offline/error/empty states) |
 | Flutter app | Still the shipping app; do not delete |
-| Last decision | D15: profiles in `directories` JSON (atomic 0600, no passwords), secrets in `keyring` 4.2 `v1` (service `Grid`, account = profile id), one-time confirmed legacy import with 0600 backup + blank-password rewrite. D14: wall-clock DATETIME decode + FK restore on failed action |
+| Last decision | D17: workspace async results guarded by session id + connection epoch + request ids; schema/heartbeat use cached pool helpers; leaving detaches pools synchronously (`take_profile`) before closing off the UI thread. D15: profiles in `directories` JSON (no passwords), secrets in `keyring` 4.2 `v1`, confirmed legacy import with 0600 backup + blank-password rewrite |
 | Blockers | None |
-| Open gate | None — Phase 2 closed 2026-12-21 on macOS (Windows/Linux build checks deferred to Phase 7 CI) |
+| Open gate | None — Phase 3 closed 2026-12-21 (state tests, boot smoke, MySQL integration; Windows/Linux builds and GUI click-through deferred) |
 
-**Next action:** start Phase 3 — workspace shell (sidebar, schema tree, tabs, 15s heartbeat, shortcuts, request-id guards) and replace the Phase 2 connect-status placeholder with `ui/workspace.rs`.
+**Next action:** start Phase 4 — table browser (`TableTabState`, `iced_table` 50-row pages, server-side pagination/sort/filter, request cancellation/guards, copy/inspector/filter SQL export) on the workspace tab surface.
 
 ---
 
@@ -104,6 +104,7 @@ Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of
 | D14 | Decode MySQL `DATETIME`/`TIMESTAMP` as wall-clock naive first; `execute_action` returns affected rows and always restores `FOREIGN_KEY_CHECKS` | Avoid a local-timezone shift on DATETIME values; never return a pooled connection with FK checks off; affected rows fits `QueryResult.affected_rows` | Accepted |
 | D15 | Profiles live in `ProjectDirs::from("", "Grid", "Grid").config_dir()/profiles.json` (`version: 1`, `legacy_import_completed`, profiles without passwords) with atomic 0600 writes (temp sibling + rename); secrets live in OS keyring service `"Grid"`, account = profile id, using `keyring` 4.2 with `default-features = false, features = ["v1"]` (workspace `rust-version = "1.88"`). Legacy import is confirm-only, backs up to `.bak` (0600), moves passwords to keyring, and rewrites the old file with blank passwords; failures roll back secrets/config. | Closes the plaintext-credential debt without silent fallback; `keyring` 4.2's `v1` feature selects macOS Keychain / Windows Credential Manager / Linux Secret Service (zbus) and avoids unrelated store features; the legacy Flutter JSON stores `id,name,type,host,port,username,password` fields directly (the `url` getter was only in-memory), so the importer reads fields rather than re-parsing URLs | Accepted |
 | D16 | `PoolManager::probe_connection` (throwaway single-connection pool + `grid-core::server_version`) replaces the Flutter `ConnectionManager` for form/card tests; `PoolManager::close_profile` drops all cached pools for a profile after edit/delete, and `GridApp` reads/writes keyring + config off the UI thread on `spawn_blocking`. | Testing an edited/unsaved profile must not poison or reuse cached pools; all SQL (including version lookup) stays in `grid-core`; UI never blocks on keyring/file I/O | Accepted |
+| D17 | Workspace async results use workspace session id + connection epoch + schema/tab request ids; schema/heartbeat read only cached pools (`cached_pool`, `check_cached_connection`) without keyring access; leaving a workspace synchronously detaches pools via `PoolManager::take_profile` and closes them off the UI thread. | Late connect/schema/heartbeat results after leave/reconnect/refresh are dropped; reconnect never reads credentials to start a schema load or creates extra pools; immediate reopen cannot race an old close task and lose the new pool; all SQL stays in `grid-core`. | Accepted |
 
 ### Rejected options (short)
 
@@ -398,21 +399,23 @@ Tasks:
 
 ### Phase 3 — Workspace shell, schema, tabs, heartbeat
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete 2026-12-21 (macOS boot smoke; Windows/Linux builds deferred to Phase 7 CI)
 **Estimate:** 3–4 days
 **Goal:** reach the current workspace navigation parity.
 
 Tasks:
 
-- [ ] Workspace layout: sidebar, tab strip, content area, status bar.
-- [ ] Schema tree: databases expandable, tables listed; refresh; loading skeleton/error state.
-- [ ] Open table tab from sidebar; open query tab; close/switch tabs; active state; duplicate table tabs reuse the existing tab.
-- [ ] Connection heartbeat every 15s via `Subscription`; status indicator; reconnect action; cancel on workspace dispose.
-- [ ] Shortcuts `/`, Cmd/Ctrl+F, Cmd/Ctrl+B, Cmd/Ctrl+R; focus handling.
-- [ ] Empty states: no tabs, no tables, disconnected.
-- [ ] Request-id guard for schema loads and tab data.
+- [x] Workspace layout: sidebar, tab strip, content area, status bar.
+- [x] Schema tree: databases expandable, tables listed; refresh; loading skeleton/error state.
+- [x] Open table tab from sidebar; open query tab; close/switch tabs; active state; duplicate table tabs reuse the existing tab.
+- [x] Connection heartbeat every 15s via `Subscription`; status indicator; reconnect action; cancel on workspace dispose.
+- [x] Shortcuts `/`, Cmd/Ctrl+F, Cmd/Ctrl+B, Cmd/Ctrl+R; focus handling.
+- [x] Empty states: no tabs, no tables, disconnected.
+- [x] Request-id guard for schema loads and tab data.
 
 **Gate:** navigation feels equivalent to the Flutter workspace; heartbeat stops when leaving; no leaked tasks/pools.
+
+**Gate evidence:** `state/workspace.rs` implements `WorkspaceState`/`SchemaState`/`ConnectionHealth`/`WorkspaceTab` with unit tests ported from Flutter sidebar search (`partner ginee order`, `gineeorder`, `partner data`, unrelated), database match/expand-toggle behavior, duplicate table tab reuse, query tab open/select/close fallback, stale schema-load rejection, connection-epoch invalidation, and tab request-id guards. `ui/workspace.rs` renders the Muji workspace header (back, sidebar toggle, profile, status + reconnect), sidebar search/clear/`/` hint, New Query, refresh, skeleton/error/empty/no-match states, expandable database/table tree, horizontally scrollable TBL/SQL tab strip with active Muji Red accent and close, tab placeholders, offline banner, connection error card, Flutter-equivalent empty workspace quick actions/shortcuts, and status bar. `app.rs` loads schema from the cached pool after connect, runs the 15s `time::every` heartbeat subscription only while a connected workspace is open (dropped when leaving/non-connected), guards all async results with session/epoch/request ids, supports `/`, Cmd/Ctrl+F, Cmd/Ctrl+B, Cmd/Ctrl+R via focus-aware event handling, and closes pools off the UI thread. `PoolManager` uses a short-held synchronous map lock with `take_profile` so leaving detaches pools immediately and reopening cannot have a previous close task close the new pool; integration test verifies cached heartbeat and detach. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (16 `grid-app` + 27 `grid-core` unit tests), tiny-skia feature check, MySQL integration test on local MySQL 9.7.1 `grid_test`, and isolated-HOME boot smoke with a saved profile passed. GUI click-through/screenshots were not automated in this session (`CGPreflightScreenCaptureAccess`, `AXIsProcessTrusted`, and `CGPreflightPostEventAccess` are all false); navigation logic is covered by state tests and boot smoke. Windows/Linux builds have no local toolchain and are deferred to the Phase 7 CI matrix.
 
 ---
 
@@ -629,6 +632,7 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-21 | Phase 0 close | Verified Muji visuals on table + query tabs via macOS screenshots; fixed SQL editor font re-measure after font load so JetBrains Mono aligns; shortened default comment to avoid clipping; re-ran fmt/clippy/tests clean; updated tracker and closed Phase 0 | Phase 1: core extraction + SQL builder tests |
 | 2026-12-21 | Phase 1 | Implemented `grid-core` modules (`connection`, `schema`, `query`, `table`, `value`, `sql/{identifier,filters,table_page,export}`) with `MySqlConnectOptions`, typed `CellValue` decoding, `PoolManager`, `test_connection`, schema overview, `run_query`, `run_table_page`/`PageRequest`/`SortSpec`, `execute_action` + FK restore; ported SQL tests (20 unit tests) and added ignored MySQL integration test; clean fmt/clippy/test; integration passed on local MySQL 9.7.1 `grid_test` (Docker unavailable locally) | Phase 2: app shell, connections CRUD/test, `directories` config + keyring credentials, legacy JSON import |
 | 2026-12-21 | Phase 2 | Replaced spike UI with `GridApp` `Screen::{Connections, Workspace}` shell (`state/connections.rs`, `ui/connections.rs`, extended `theme.rs`): connections list/search, create/edit form (name/host/port/user/password/optional database, blank keeps saved password, clear-saved toggle, Enter saves), test with loading/success/error via `PoolManager::probe_connection` + `server_version`, delete confirm modal, legacy import confirm modal, toast banners, Esc handling, request-seq guard for form tests. Added `grid-core::storage`: `ProfileStore` (`directories` JSON, `version: 1`, `legacy_import_completed`, atomic 0600 writes, no passwords), `KeyringStore`/`SecretStore` (`keyring` 4.2 `v1`, service `Grid`), confirm-only `inspect_legacy_import`/`import_legacy` (keyring first, 0600 `.bak`, blank-password rewrite, rollback); added `server_version`, `probe_connection`, `close_profile`; workspace `rust-version` 1.88. Unit tests cover form/filtering, save/edit/delete keyring flow, keyring-unavailable failure, legacy inspect/prompt/import/skip/backup/rollback; real keyring integration passed on macOS Keychain; MySQL integration passed on local MySQL 9.7.1 `grid_test`; booted app with saved profiles and legacy fixture (file untouched before confirmation); fmt/clippy/test clean; tiny-skia feature check passes. Windows/Linux builds and GUI click-through deferred/not automated (no local toolchain or screen-capture permission) | Phase 3: workspace shell — sidebar, schema tree, tabs, heartbeat, shortcuts, request-id guards |
+| 2026-12-21 | Phase 3 | Added workspace shell: `state/workspace.rs` (workspace session/epoch/request-id guards, schema tree + ported Flutter search tests, tabs reuse/close/select, heartbeat health, cached-pool schema/heartbeat helpers) and `ui/workspace.rs` (sidebar search/New Query/refresh/skeleton/error/empty states, expandable schema tree, TBL/SQL tab strip, placeholders, offline banner/reconnect, error card, empty workspace quick actions/shortcuts, status bar); wired `GridApp` connect→schema load, 15s `time::every` heartbeat subscription only while connected, session/epoch/request guards, shortcuts `/` Cmd/Ctrl+F/B/R with focus, stale connect pool cleanup; made `PoolManager` map lock synchronous with `take_profile` to detach pools safely on leave and avoid close/reopen race; added tab/request/search/toggle state tests, integration detach coverage. fmt/clippy/16+27 tests/mysql integration/tiny-skia check/isolated-HOME boot smoke passed; GUI click-through not automated (no screen/accessibility/event permissions) | Phase 4: table browser (`TableTabState`, `iced_table` 50 rows, server pagination/sort/filter, guards, copy/inspector/export) |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---
