@@ -4,8 +4,9 @@ use std::time::{Duration, Instant};
 
 use grid_core::{
     default_legacy_path, ConnectionProfile, KeyringStore, LegacyImportReport, PoolManager,
-    ProfileStore, SchemaOverview, SecretStore,
+    ProfileStore, QueryResult, SchemaOverview, SecretStore, TablePage,
 };
+use iced::widget::operation::AbsoluteOffset;
 use iced::widget::{container, operation, row, stack, text, Space};
 use iced::{event, keyboard, time, Alignment, Element, Fill, Subscription, Task, Theme};
 
@@ -13,6 +14,7 @@ use crate::state::connections::{
     self, ConnectionForm, ConnectionTest, ConnectionsModal, ConnectionsState, FormField,
     InitialLoad,
 };
+use crate::state::table::{self as table_state, InspectorQueryKind, TableMessage, FILTER_DEBOUNCE};
 use crate::state::workspace::{self, WorkspaceState, WorkspaceStatus};
 use crate::theme;
 use crate::ui;
@@ -113,6 +115,37 @@ pub enum Message {
     ToggleSidebar,
     FocusSchemaSearch,
     RefreshWorkspace,
+
+    // Workspace table browser
+    Table(TableMessage),
+    TablePageLoaded {
+        session_id: u64,
+        epoch: u64,
+        tab_id: String,
+        request_id: u64,
+        result: Result<TablePage, String>,
+    },
+    TableFilterDebounce {
+        session_id: u64,
+        epoch: u64,
+        tab_id: String,
+        seq: u64,
+    },
+    TableInspectorLoaded {
+        session_id: u64,
+        epoch: u64,
+        tab_id: String,
+        request_id: u64,
+        kind: InspectorQueryKind,
+        result: Result<QueryResult, String>,
+    },
+    TableExportFinished {
+        session_id: u64,
+        tab_id: String,
+        request_id: u64,
+        result: Result<Option<String>, String>,
+    },
+    TableCopyShortcut,
 
     // Toast / keyboard
     DismissToast(u64),
@@ -268,6 +301,392 @@ impl GridApp {
             },
             |_| Message::Noop,
         )
+    }
+
+    fn active_table_tab_id(&self) -> Option<String> {
+        let workspace = self.workspace.as_ref()?;
+        let tab = workspace.active_tab()?;
+        tab.table.as_ref()?;
+        Some(tab.id.clone())
+    }
+
+    fn with_table<R>(
+        &mut self,
+        tab_id: &str,
+        action: impl FnOnce(&mut table_state::TableTabState) -> R,
+    ) -> Option<R> {
+        let workspace = self.workspace.as_mut()?;
+        let tab = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id)?;
+        let table = tab.table.as_mut()?;
+        Some(action(table))
+    }
+
+    fn ensure_active_table_loaded(&mut self) -> Task<Message> {
+        let Some(tab_id) = self.active_table_tab_id() else {
+            return Task::none();
+        };
+        let should_load = self
+            .with_table(&tab_id, |table| {
+                table.result.is_none() && !table.loading && table.error.is_none()
+            })
+            .unwrap_or(false);
+        if should_load {
+            self.start_table_page_load(&tab_id)
+        } else {
+            Task::none()
+        }
+    }
+
+    fn start_table_page_load(&mut self, tab_id: &str) -> Task<Message> {
+        let pool = self.pool.clone();
+        let secrets = self.secrets.clone();
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let epoch = workspace.connection_epoch;
+        let profile = workspace.profile.clone();
+        let connected = matches!(workspace.status, WorkspaceStatus::Connected(_));
+        let Some(workspace) = self.workspace.as_mut() else {
+            return Task::none();
+        };
+        let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+            return Task::none();
+        };
+        let Some(table) = tab.table.as_mut() else {
+            return Task::none();
+        };
+        if !connected {
+            table.loading = false;
+            table.loading_count = false;
+            if table.error.is_none() {
+                table.error = Some("Connection lost. Reconnect to load table data.".to_string());
+            }
+            return Task::none();
+        }
+        let request_id = table.begin_page_load();
+        let request = table.page_request();
+        let result_tab_id = tab_id.to_string();
+        Task::perform(
+            table_state::load_table_page(pool, secrets, profile, request),
+            move |result| Message::TablePageLoaded {
+                session_id,
+                epoch,
+                tab_id: result_tab_id.clone(),
+                request_id,
+                result,
+            },
+        )
+    }
+
+    fn start_inspector_loads(&mut self, tab_id: &str) -> Task<Message> {
+        let pool = self.pool.clone();
+        let secrets = self.secrets.clone();
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let epoch = workspace.connection_epoch;
+        let connected = matches!(workspace.status, WorkspaceStatus::Connected(_));
+        let profile = workspace.profile.clone();
+        if !connected {
+            self.with_table(tab_id, |table| {
+                if let Some(inspector) = table.inspector.as_mut() {
+                    for query in [&mut inspector.columns, &mut inspector.indexes] {
+                        if query.loading {
+                            query.loading = false;
+                            query.error = Some(
+                                "Connection lost. Reconnect to open the inspector.".to_string(),
+                            );
+                        }
+                    }
+                }
+            });
+            return Task::none();
+        }
+        let Some(tab) = workspace.tabs.iter().find(|tab| tab.id == tab_id) else {
+            return Task::none();
+        };
+        let Some(table) = tab.table.as_ref() else {
+            return Task::none();
+        };
+        let Some(inspector) = table.inspector.as_ref() else {
+            return Task::none();
+        };
+        let request_id = inspector.request_id;
+        let database = table.database.clone();
+        let table_name = table.table.clone();
+
+        let mut tasks = Vec::new();
+        for kind in [InspectorQueryKind::Columns, InspectorQueryKind::Indexes] {
+            let pool = pool.clone();
+            let secrets = secrets.clone();
+            let profile = profile.clone();
+            let database = database.clone();
+            let table_name = table_name.clone();
+            let result_tab_id = tab_id.to_string();
+            tasks.push(Task::perform(
+                table_state::load_inspector_query(
+                    pool, secrets, profile, database, table_name, kind,
+                ),
+                move |result| Message::TableInspectorLoaded {
+                    session_id,
+                    epoch,
+                    tab_id: result_tab_id.clone(),
+                    request_id,
+                    kind,
+                    result,
+                },
+            ));
+        }
+        Task::batch(tasks)
+    }
+
+    fn start_export_save(
+        &mut self,
+        tab_id: &str,
+        request_id: u64,
+        default_file_name: String,
+        sql: String,
+    ) -> Task<Message> {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let result_tab_id = tab_id.to_string();
+        Task::perform(
+            table_state::save_export_sql(default_file_name, sql),
+            move |result| Message::TableExportFinished {
+                session_id,
+                tab_id: result_tab_id.clone(),
+                request_id,
+                result,
+            },
+        )
+    }
+
+    fn copy_payload(&mut self, payload: Option<(String, String)>) -> Task<Message> {
+        let Some((text, message)) = payload else {
+            return Task::none();
+        };
+        let toast = self.show_toast(true, message);
+        Task::batch(vec![toast, iced::clipboard::write::<Message>(text)])
+    }
+
+    fn start_open_table_loads(&mut self) -> Task<Message> {
+        let ids: Vec<String> = self
+            .workspace
+            .as_ref()
+            .map(|workspace| {
+                workspace
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.table.is_some())
+                    .map(|tab| tab.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Task::batch(
+            ids.iter()
+                .map(|tab_id| self.start_table_page_load(tab_id))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn handle_table_message(&mut self, tab_id: &str, message: TableMessage) -> Task<Message> {
+        match message {
+            TableMessage::Synced(offset) => {
+                let Some(header_id) = self.with_table(tab_id, |table| table.header_id.clone())
+                else {
+                    return Task::none();
+                };
+                operation::scroll_to(
+                    header_id,
+                    AbsoluteOffset {
+                        x: offset.x,
+                        y: 0.0,
+                    },
+                )
+            }
+            TableMessage::ResizeColumn(column, delta) => {
+                self.with_table(tab_id, |table| table.resize_column(column, delta));
+                Task::none()
+            }
+            TableMessage::ResizeFinished => {
+                self.with_table(tab_id, |table| table.finish_resize());
+                Task::none()
+            }
+            TableMessage::ToggleFilterBar => {
+                self.with_table(tab_id, |table| table.toggle_filter_bar());
+                Task::none()
+            }
+            TableMessage::FilterAdd => {
+                self.with_table(tab_id, |table| table.add_filter());
+                Task::none()
+            }
+            TableMessage::FilterClear => {
+                let changed = self
+                    .with_table(tab_id, |table| table.clear_filters())
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::FilterRemove(index) => {
+                let changed = self
+                    .with_table(tab_id, |table| table.remove_filter(index))
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::FilterColumnChanged { index, column } => {
+                let changed = self
+                    .with_table(tab_id, |table| table.update_filter_column(index, column))
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::FilterOperatorChanged { index, operator } => {
+                let changed = self
+                    .with_table(tab_id, |table| {
+                        table.update_filter_operator(index, operator)
+                    })
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::FilterValueChanged { index, value } => {
+                let Some(seq) = self
+                    .with_table(tab_id, |table| table.update_filter_value(index, value))
+                    .flatten()
+                else {
+                    return Task::none();
+                };
+                let Some(workspace) = self.workspace.as_ref() else {
+                    return Task::none();
+                };
+                let session_id = workspace.session_id;
+                let epoch = workspace.connection_epoch;
+                let result_tab_id = tab_id.to_string();
+                Task::perform(
+                    async move {
+                        tokio::time::sleep(FILTER_DEBOUNCE).await;
+                    },
+                    move |_| Message::TableFilterDebounce {
+                        session_id,
+                        epoch,
+                        tab_id: result_tab_id.clone(),
+                        seq,
+                    },
+                )
+            }
+            TableMessage::SortColumn(column) => {
+                let changed = self
+                    .with_table(tab_id, |table| table.cycle_sort(column))
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::PreviousPage => {
+                let changed = self
+                    .with_table(tab_id, |table| table.previous_page())
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::NextPage => {
+                let changed = self
+                    .with_table(tab_id, |table| table.next_page())
+                    .unwrap_or(false);
+                if changed {
+                    self.start_table_page_load(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::Refresh => self.start_table_page_load(tab_id),
+            TableMessage::ToggleRow(row) => {
+                self.with_table(tab_id, |table| table.toggle_row(row));
+                Task::none()
+            }
+            TableMessage::ToggleAllRows => {
+                self.with_table(tab_id, |table| table.toggle_all_rows());
+                Task::none()
+            }
+            TableMessage::SelectCell { row, col } => {
+                self.with_table(tab_id, |table| table.select_cell(row, col));
+                Task::none()
+            }
+            TableMessage::CopyAll => {
+                let payload = self
+                    .with_table(tab_id, |table| table.copy_all_payload())
+                    .flatten();
+                self.copy_payload(payload)
+            }
+            TableMessage::CopySelection => {
+                let payload = self
+                    .with_table(tab_id, |table| table.copy_selection_payload())
+                    .flatten();
+                self.copy_payload(payload)
+            }
+            TableMessage::OpenInspector => {
+                let request_id = self.with_table(tab_id, |table| table.open_inspector());
+                if request_id.is_some() {
+                    self.start_inspector_loads(tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::CloseInspector => {
+                self.with_table(tab_id, |table| table.close_inspector());
+                Task::none()
+            }
+            TableMessage::InspectorTab(tab) => {
+                self.with_table(tab_id, |table| table.set_inspector_tab(tab));
+                Task::none()
+            }
+            TableMessage::OpenExport => {
+                self.with_table(tab_id, |table| table.open_export_preview());
+                Task::none()
+            }
+            TableMessage::ExportRequest => {
+                let export = self
+                    .with_table(tab_id, |table| {
+                        let file_name = table.export_file_name();
+                        table
+                            .begin_export()
+                            .map(|(request_id, sql)| (request_id, file_name, sql))
+                    })
+                    .flatten();
+                match export {
+                    Some((request_id, file_name, sql)) => {
+                        self.start_export_save(tab_id, request_id, file_name, sql)
+                    }
+                    None => Task::none(),
+                }
+            }
+            TableMessage::CloseExport => {
+                self.with_table(tab_id, |table| table.close_export());
+                Task::none()
+            }
+        }
     }
 
     /// Invalidate any in-flight form test (form closed, replaced, or edited).
@@ -638,7 +1057,9 @@ impl GridApp {
                         if let Some(workspace) = self.workspace.as_mut() {
                             workspace.mark_connected(server_version);
                         }
-                        self.start_schema_load()
+                        let schema = self.start_schema_load();
+                        let tables = self.start_open_table_loads();
+                        Task::batch(vec![schema, tables])
                     }
                     Err(error) => {
                         if let Some(workspace) = self.workspace.as_mut() {
@@ -689,8 +1110,12 @@ impl GridApp {
                 {
                     return Task::none();
                 }
+                let was_alive = workspace.health.alive;
                 workspace.health.checking = false;
                 workspace.health.alive = alive;
+                if !alive && was_alive {
+                    workspace.on_connection_lost();
+                }
                 Task::none()
             }
             Message::WorkspaceSchemaLoaded {
@@ -739,7 +1164,7 @@ impl GridApp {
                 if let Some(workspace) = self.workspace.as_mut() {
                     workspace.open_table_tab(&database, &table);
                 }
-                Task::none()
+                self.ensure_active_table_loaded()
             }
             Message::OpenQueryTab => {
                 if let Some(workspace) = self.workspace.as_mut() {
@@ -751,13 +1176,13 @@ impl GridApp {
                 if let Some(workspace) = self.workspace.as_mut() {
                     workspace.select_tab(&tab_id);
                 }
-                Task::none()
+                self.ensure_active_table_loaded()
             }
             Message::CloseTab(tab_id) => {
                 if let Some(workspace) = self.workspace.as_mut() {
                     workspace.close_tab(&tab_id);
                 }
-                Task::none()
+                self.ensure_active_table_loaded()
             }
             Message::ToggleSidebar => {
                 if let Some(workspace) = self.workspace.as_mut() {
@@ -791,10 +1216,124 @@ impl GridApp {
                     }
                 };
                 match action {
-                    1 => self.start_schema_load(),
+                    1 => {
+                        let schema = self.start_schema_load();
+                        let table = self.start_open_table_loads();
+                        Task::batch(vec![schema, table])
+                    }
                     2 => self.start_workspace_connect(),
                     _ => Task::none(),
                 }
+            }
+
+            Message::Table(table_message) => {
+                let Some(tab_id) = self.active_table_tab_id() else {
+                    return Task::none();
+                };
+                self.handle_table_message(&tab_id, table_message)
+            }
+            Message::TableCopyShortcut => {
+                let Some(tab_id) = self.active_table_tab_id() else {
+                    return Task::none();
+                };
+                let payload = self
+                    .with_table(&tab_id, |table| {
+                        if table.inspector.is_some() || table.export.is_some() {
+                            None
+                        } else {
+                            table.copy_shortcut_payload()
+                        }
+                    })
+                    .flatten();
+                self.copy_payload(payload)
+            }
+            Message::TablePageLoaded {
+                session_id,
+                epoch,
+                tab_id,
+                request_id,
+                result,
+            } => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if workspace.session_id != session_id
+                    || workspace.connection_epoch != epoch
+                    || !matches!(workspace.status, WorkspaceStatus::Connected(_))
+                {
+                    return Task::none();
+                }
+                let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                    return Task::none();
+                };
+                if let Some(table) = tab.table.as_mut() {
+                    table.apply_page_result(request_id, result);
+                }
+                Task::none()
+            }
+            Message::TableFilterDebounce {
+                session_id,
+                epoch,
+                tab_id,
+                seq,
+            } => {
+                let valid = self.workspace.as_ref().is_some_and(|workspace| {
+                    workspace.session_id == session_id
+                        && workspace.connection_epoch == epoch
+                        && workspace
+                            .tabs
+                            .iter()
+                            .find(|tab| tab.id == tab_id)
+                            .and_then(|tab| tab.table.as_ref())
+                            .is_some_and(|table| table.accepts_debounce(seq))
+                });
+                if valid {
+                    self.start_table_page_load(&tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::TableInspectorLoaded {
+                session_id,
+                epoch,
+                tab_id,
+                request_id,
+                kind,
+                result,
+            } => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if workspace.session_id != session_id || workspace.connection_epoch != epoch {
+                    return Task::none();
+                }
+                let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                    return Task::none();
+                };
+                if let Some(table) = tab.table.as_mut() {
+                    table.apply_inspector_result(request_id, kind, result);
+                }
+                Task::none()
+            }
+            Message::TableExportFinished {
+                session_id,
+                tab_id,
+                request_id,
+                result,
+            } => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return Task::none();
+                };
+                if workspace.session_id != session_id {
+                    return Task::none();
+                }
+                let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                    return Task::none();
+                };
+                if let Some(table) = tab.table.as_mut() {
+                    table.apply_export_result(request_id, result);
+                }
+                Task::none()
             }
 
             Message::DismissToast(id) => {
@@ -809,6 +1348,15 @@ impl GridApp {
                 }
                 if self.connections.modal.is_some() {
                     return self.update(Message::ModalDismiss);
+                }
+                if let Some(workspace) = self.workspace.as_mut() {
+                    if let Some(tab) = workspace.active_tab_mut() {
+                        if let Some(table) = tab.table.as_mut() {
+                            if table.dismiss_modal() {
+                                return Task::none();
+                            }
+                        }
+                    }
                 }
                 Task::none()
             }
@@ -938,6 +1486,9 @@ fn shortcut_message(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Opti
         }
         if character.eq_ignore_ascii_case("r") {
             return Some(Message::RefreshWorkspace);
+        }
+        if character.eq_ignore_ascii_case("c") {
+            return Some(Message::TableCopyShortcut);
         }
     }
 

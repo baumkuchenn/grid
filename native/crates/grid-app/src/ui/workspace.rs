@@ -3,12 +3,13 @@
 //! phases; their tabs show a placeholder here.
 
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{button, column, container, row, scrollable, text, text_input, Space};
+use iced::widget::{button, column, container, row, scrollable, stack, text, text_input, Space};
 use iced::{Alignment, Element, Fill, Length, Padding};
 
 use crate::app::Message;
 use crate::state::workspace::{TabKind, WorkspaceState, WorkspaceStatus, WorkspaceTab};
 use crate::theme;
+use crate::ui::table as table_ui;
 
 pub const SCHEMA_SEARCH_ID: &str = "workspace-schema-search";
 
@@ -20,7 +21,7 @@ const STATUS_BAR_HEIGHT: f32 = 26.0;
 
 pub fn view(state: &WorkspaceState) -> Element<'_, Message> {
     let body = workspace_body(state);
-    container(
+    let base: Element<'_, Message> = container(
         column![header(state), hline(), body, hline(), status_bar(state),]
             .width(Fill)
             .height(Fill),
@@ -28,7 +29,16 @@ pub fn view(state: &WorkspaceState) -> Element<'_, Message> {
     .width(Fill)
     .height(Fill)
     .style(theme::app_background)
-    .into()
+    .into();
+
+    match state
+        .active_tab()
+        .and_then(|tab| tab.table_state())
+        .and_then(table_ui::modal_layer)
+    {
+        Some(modal) => stack![base, modal].width(Fill).height(Fill).into(),
+        None => base,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -181,7 +191,10 @@ fn main_area(state: &WorkspaceState) -> Element<'_, Message> {
     }
 
     let content = match state.active_tab() {
-        Some(tab) => tab_placeholder(tab),
+        Some(tab) => match tab.table_state() {
+            Some(table) => table_ui::view(table),
+            None => tab_placeholder(tab),
+        },
         None => empty_workspace(),
     };
     main = main.push(content);

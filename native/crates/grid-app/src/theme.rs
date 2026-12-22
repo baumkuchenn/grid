@@ -10,7 +10,8 @@
 
 use iced::border;
 use iced::theme::palette::{self, Pair};
-use iced::widget::{button, container, text_input};
+use iced::widget::overlay::menu;
+use iced::widget::{button, container, pick_list, text_input};
 use iced::{Background, Border, Color, Font, Shadow, Theme};
 use iced_code_editor::{theme as editor_theme, TokenColors};
 
@@ -318,6 +319,103 @@ pub fn offline_banner(_theme: &Theme) -> container::Style {
     }
 }
 
+pub fn filter_bar_background(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
+pub fn table_row_selected(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(0xFA, 0xF2, 0xF3).into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
+pub fn table_cell_selected(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Color::from_rgb8(0xFA, 0xF2, 0xF3).into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: MUJI_RED,
+            width: 1.0,
+            radius: 2.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn sql_preview(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn inspector_surface(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: HAIRLINE,
+            radius: RADIUS.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn inspector_header_cell(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(KRAFT_SAND.into()),
+        text_color: Some(WOOD_ASH),
+        ..Default::default()
+    }
+}
+
+pub fn tooltip_box(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(SUMI_INK.into()),
+        text_color: Some(WHITE),
+        border: Border {
+            color: SUMI_INK,
+            width: 1.0,
+            radius: 3.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn active_badge(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(MUJI_RED.into()),
+        text_color: Some(WHITE),
+        border: Border {
+            color: MUJI_RED,
+            width: 0.0,
+            radius: 8.0.into(),
+        },
+        ..Default::default()
+    }
+}
+
+pub fn inspector_cell(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(WHITE.into()),
+        text_color: Some(SUMI_INK),
+        ..Default::default()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Input styles
 // ---------------------------------------------------------------------------
@@ -511,5 +609,68 @@ pub fn card_open_button(_theme: &Theme, status: button::Status) -> button::Style
         border: border::rounded(RADIUS),
         shadow: no_shadow(),
         snap: true,
+    }
+}
+
+pub fn checkbox_button(selected: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme, status| {
+        let (background, border_color, text_color) = if selected {
+            (MUJI_RED, MUJI_RED, WHITE)
+        } else {
+            match status {
+                button::Status::Hovered | button::Status::Pressed => {
+                    (KRAFT_SAND, WOOD_ASH, SUMI_INK)
+                }
+                button::Status::Disabled => (KRAFT_SAND, DIVIDER_CLAY, HINT),
+                button::Status::Active => (WHITE, Color::from_rgb8(0xD3, 0xCE, 0xC6), SUMI_INK),
+            }
+        };
+
+        button::Style {
+            background: Some(background.into()),
+            text_color,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            shadow: no_shadow(),
+            snap: true,
+        }
+    }
+}
+
+pub fn pick_list_style(_theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let (background, border_color, border_width) = match status {
+        pick_list::Status::Opened { .. } => (WHITE, MUJI_RED, 1.0),
+        pick_list::Status::Hovered => (WHITE, Color::from_rgb8(0xD3, 0xCE, 0xC6), HAIRLINE),
+        pick_list::Status::Active => (WHITE, DIVIDER_CLAY, HAIRLINE),
+    };
+
+    pick_list::Style {
+        text_color: SUMI_INK,
+        placeholder_color: HINT,
+        handle_color: WOOD_ASH,
+        background: Background::Color(background),
+        border: Border {
+            color: border_color,
+            width: border_width,
+            radius: RADIUS.into(),
+        },
+    }
+}
+
+pub fn pick_list_menu_style(_theme: &Theme) -> menu::Style {
+    menu::Style {
+        background: WHITE.into(),
+        border: Border {
+            color: DIVIDER_CLAY,
+            width: 1.0,
+            radius: RADIUS.into(),
+        },
+        text_color: SUMI_INK,
+        selected_text_color: WHITE,
+        selected_background: MUJI_RED.into(),
+        shadow: no_shadow(),
     }
 }

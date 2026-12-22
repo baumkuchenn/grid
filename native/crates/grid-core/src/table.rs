@@ -1,9 +1,12 @@
 use sqlx::mysql::MySqlPool;
 use sqlx::Row;
 
+use crate::connection::{ConnectionProfile, PoolManager};
 use crate::error::CoreResult;
 use crate::query::{run_query, QueryResult};
-use crate::sql::{build_table_page_sql, TableFilter};
+use crate::sql::{
+    build_describe_table_sql, build_show_index_sql, build_table_page_sql, TableFilter,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SortSpec {
@@ -75,4 +78,53 @@ pub async fn run_table_page(pool: &MySqlPool, request: &PageRequest) -> CoreResu
 
     let result = run_query(pool, &sql.data_query).await?;
     Ok(TablePage { result, total_rows })
+}
+
+/// Resolve/create the pool for `database` and load one table-browser page.
+/// Callers are responsible for reading any saved password off the UI thread.
+pub async fn run_table_page_for_database(
+    pools: &PoolManager,
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    database: &str,
+    request: &PageRequest,
+) -> CoreResult<TablePage> {
+    let pool = pools.pool(profile, password, Some(database)).await?;
+    run_table_page(&pool, request).await
+}
+
+/// Run `DESCRIBE \`table\`` for the read-only schema inspector against the
+/// pool for `database`.
+pub async fn describe_table_for_database(
+    pools: &PoolManager,
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    database: &str,
+    table: &str,
+) -> CoreResult<QueryResult> {
+    let pool = pools.pool(profile, password, Some(database)).await?;
+    run_describe_table(&pool, table).await
+}
+
+/// Run `SHOW INDEX FROM \`table\`` for the read-only schema inspector against
+/// the pool for `database`.
+pub async fn show_indexes_for_database(
+    pools: &PoolManager,
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    database: &str,
+    table: &str,
+) -> CoreResult<QueryResult> {
+    let pool = pools.pool(profile, password, Some(database)).await?;
+    run_show_indexes(&pool, table).await
+}
+
+/// Run `DESCRIBE \`table\`` for the read-only schema inspector.
+pub async fn run_describe_table(pool: &MySqlPool, table: &str) -> CoreResult<QueryResult> {
+    run_query(pool, &build_describe_table_sql(table)).await
+}
+
+/// Run `SHOW INDEX FROM \`table\`` for the read-only schema inspector.
+pub async fn run_show_indexes(pool: &MySqlPool, table: &str) -> CoreResult<QueryResult> {
+    run_query(pool, &build_show_index_sql(table)).await
 }

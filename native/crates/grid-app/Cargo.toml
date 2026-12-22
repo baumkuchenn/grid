@@ -17,6 +17,7 @@ grid-core.workspace = true
 iced.workspace = true
 iced_table.workspace = true
 iced-code-editor.workspace = true
+rfd.workspace = true
 
 tokio.workspace = true
 

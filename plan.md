@@ -1,7 +1,7 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 3 complete (workspace shell, schema tree, tabs, heartbeat, shortcuts); ready for Phase 4
-**Last updated:** 2026-12-21
+**Status:** In progress — Phase 4 complete (table browser); ready for Phase 5
+**Last updated:** 2026-12-22
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
 **Shipping app:** the Flutter app (`lib/`, `rust/`, `rust_builder/`) remains the source of truth until the Phase 7 cutover.
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 3 — Workspace shell, schema, tabs, heartbeat (`[x]` complete 2026-12-21; ready for Phase 4) |
+| Current phase | Phase 4 — Table browser (`[x]` complete 2026-12-22; ready for Phase 5) |
 | Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell (`state/workspace.rs`, `ui/workspace.rs`: schema sidebar, tabs, heartbeat, shortcuts, offline/error/empty states) |
+| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell + table browser (`state/{workspace,table}.rs`, `ui/{workspace,table}.rs`: schema sidebar, tabs, heartbeat, shortcuts, iced_table 50-row pages, filters/sort, copy, inspector, export) |
 | Flutter app | Still the shipping app; do not delete |
-| Last decision | D17: workspace async results guarded by session id + connection epoch + request ids; schema/heartbeat use cached pool helpers; leaving detaches pools synchronously (`take_profile`) before closing off the UI thread. D15: profiles in `directories` JSON (no passwords), secrets in `keyring` 4.2 `v1`, confirmed legacy import with 0600 backup + blank-password rewrite |
+| Last decision | D18: table pages/inspector/export guarded by session + epoch + tab + request ids (plus filter debounce seq); inspector SQL in `grid-core`; per-database pools lazily created from keyring off the UI thread; `rfd` 0.17.2 pinned for MSRV 1.88; custom stack modals. D17: workspace async guards + cached pool heartbeat/schema + synchronous `take_profile` detach |
 | Blockers | None |
-| Open gate | None — Phase 3 closed 2026-12-21 (state tests, boot smoke, MySQL integration; Windows/Linux builds and GUI click-through deferred) |
+| Open gate | None — Phase 4 closed 2026-12-22 (state/UI construct tests, MySQL integration, tiny-skia check, boot smoke; Windows/Linux builds and GUI click-through deferred) |
 
-**Next action:** start Phase 4 — table browser (`TableTabState`, `iced_table` 50-row pages, server-side pagination/sort/filter, request cancellation/guards, copy/inspector/filter SQL export) on the workspace tab surface.
+**Next action:** start Phase 5 — editing and CRUD (add/delete rows, inline edit, database/table DDL actions with confirmations, escaping tests, refresh schema and close dropped tabs).
 
 ---
 
@@ -105,6 +105,7 @@ Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of
 | D15 | Profiles live in `ProjectDirs::from("", "Grid", "Grid").config_dir()/profiles.json` (`version: 1`, `legacy_import_completed`, profiles without passwords) with atomic 0600 writes (temp sibling + rename); secrets live in OS keyring service `"Grid"`, account = profile id, using `keyring` 4.2 with `default-features = false, features = ["v1"]` (workspace `rust-version = "1.88"`). Legacy import is confirm-only, backs up to `.bak` (0600), moves passwords to keyring, and rewrites the old file with blank passwords; failures roll back secrets/config. | Closes the plaintext-credential debt without silent fallback; `keyring` 4.2's `v1` feature selects macOS Keychain / Windows Credential Manager / Linux Secret Service (zbus) and avoids unrelated store features; the legacy Flutter JSON stores `id,name,type,host,port,username,password` fields directly (the `url` getter was only in-memory), so the importer reads fields rather than re-parsing URLs | Accepted |
 | D16 | `PoolManager::probe_connection` (throwaway single-connection pool + `grid-core::server_version`) replaces the Flutter `ConnectionManager` for form/card tests; `PoolManager::close_profile` drops all cached pools for a profile after edit/delete, and `GridApp` reads/writes keyring + config off the UI thread on `spawn_blocking`. | Testing an edited/unsaved profile must not poison or reuse cached pools; all SQL (including version lookup) stays in `grid-core`; UI never blocks on keyring/file I/O | Accepted |
 | D17 | Workspace async results use workspace session id + connection epoch + schema/tab request ids; schema/heartbeat read only cached pools (`cached_pool`, `check_cached_connection`) without keyring access; leaving a workspace synchronously detaches pools via `PoolManager::take_profile` and closes them off the UI thread. | Late connect/schema/heartbeat results after leave/reconnect/refresh are dropped; reconnect never reads credentials to start a schema load or creates extra pools; immediate reopen cannot race an old close task and lose the new pool; all SQL stays in `grid-core`. | Accepted |
+| D18 | Table browser state lives per tab in `TableTabState`; page/sort/filter results carry workspace session + connection epoch + tab + request ids and filter typing debounces 350 ms with a monotonic seq; inspector SQL (`DESCRIBE` + `SHOW INDEX`) lives in `grid-core` (`sql/inspector.rs` + profile/database pool wrappers) and lazily opens per-database pools after reading keyring off the UI thread; save dialog uses `rfd` 0.17.2 (0.18 needs Rust 1.92; workspace MSRV 1.88); table modals reuse the custom opaque `stack!` overlay rather than adding `iced_aw`. | Matches Flutter 50-row pages, filter operators, sort cycle, copy/inspector/export behavior while keeping all SQL in `grid-core`; request/debounce guards drop stale pages on filter/sort/page changes and connection loss; tab-scoped state survives tab switches; pinned `rfd` stays on MSRV 1.88 and custom modals keep the Muji flat style. | Accepted |
 
 ### Rejected options (short)
 
@@ -128,8 +129,8 @@ native/                          # Cargo workspace (created in Phase 0)
 │  │  ├─ src/connection.rs       # profiles, pool manager, test/heartbeat
 │  │  ├─ src/schema.rs           # databases, tables, columns, indexes
 │  │  ├─ src/query.rs            # arbitrary SQL, affected rows, elapsed
-│  │  ├─ src/table.rs            # page query + count + mutations
-│  │  ├─ src/sql/                # identifier, filters, page SQL, export SQL
+│  │  ├─ src/table.rs            # page query + count + inspector + mutations
+│  │  ├─ src/sql/                # identifier, filters, page SQL, export SQL, inspector SQL
 │  │  ├─ src/value.rs            # CellValue, ColumnMeta, decoding
 │  │  └─ src/error.rs            # typed errors
 │  └─ grid-app/                  # Iced UI only
@@ -421,24 +422,26 @@ Tasks:
 
 ### Phase 4 — Table browser
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete (2026-12-22)
 **Estimate:** 5–7 days
 **Goal:** parity with `TableDataView` minus mutations.
 
 Tasks:
 
-- [ ] `TableTabState`: page offset, page size 50, sort column/direction, filters, total rows, loading, error, request id.
-- [ ] `iced_table` rendering: header, resizable columns, row striping, NULL dimming, numeric right alignment, long-text truncation + tooltip, BLOB badge.
-- [ ] Pagination controls: prev/next, page indicator, total rows, refresh; disable while loading.
-- [ ] Server-side sort on header click; indicator; reset/clear.
-- [ ] Filter bar: per-column operator + value, multiple filters, debounce, clear all; operators exactly as `TableFilter.operators` (contains, not_contains, equals, not_equals, starts_with, ends_with, >, <, >=, <=, is_null, is_not_null).
-- [ ] Copy results as TSV; copy selected cell/row; keyboard shortcut.
-- [ ] Schema inspector modal: `DESCRIBE` + `SHOW INDEX` (or information_schema) in a read-only grid.
-- [ ] Filter SQL export: preview modal + save via `rfd`; filename from `buildSqlExportFileName` rules.
-- [ ] Loading/error/empty states; cancel in-flight page request when filters change.
-- [ ] Handle connection loss during a page load.
+- [x] `TableTabState`: page offset, page size 50, sort column/direction, filters, total rows, loading, error, request id.
+- [x] `iced_table` rendering: header, resizable columns, row striping, NULL dimming, numeric right alignment, long-text truncation + tooltip, BLOB badge.
+- [x] Pagination controls: prev/next, page indicator, total rows, refresh; disable while loading.
+- [x] Server-side sort on header click; indicator; reset/clear.
+- [x] Filter bar: per-column operator + value, multiple filters, debounce, clear all; operators exactly as `TableFilter.operators` (contains, not_contains, equals, not_equals, starts_with, ends_with, >, <, >=, <=, is_null, is_not_null).
+- [x] Copy results as TSV; copy selected cell/row; keyboard shortcut.
+- [x] Schema inspector modal: `DESCRIBE` + `SHOW INDEX` (or information_schema) in a read-only grid.
+- [x] Filter SQL export: preview modal + save via `rfd`; filename from `buildSqlExportFileName` rules.
+- [x] Loading/error/empty states; cancel in-flight page request when filters change.
+- [x] Handle connection loss during a page load.
 
 **Gate:** table browser matches current behavior for 50-row pages, filters, sort, copy, inspector, and export; no UI freeze on slow queries.
+
+**Gate evidence:** `state/table.rs` implements `TableTabState`/`GridColumn`/selection snapshots, 50-row `PageRequest`s, request-id guarded page/inspector/export results, 350 ms filter debounce with monotonic seq invalidation, sort asc→desc→clear, filter add/remove/clear/operator rules, TSV copy payloads, inspector tabs/stale guards, export preview/status/cancel, column width resize commit/reload, and connection-loss invalidation; 15 table state unit tests and 1 UI construction test cover pagination boundaries, loading-disabled paging, stale results, debounce races, escaping-safe export SQL/filenames, selection/cell/row copy, inspector/export modal guards, resize drag behavior, reload width preservation, and all table view/modal states. `grid-core` adds pure `sql/inspector.rs` builders (`DESCRIBE` + `SHOW INDEX`) and `run_table_page_for_database`/`describe_table_for_database`/`show_indexes_for_database` wrappers; MySQL integration exercises page/inspector wrappers and metadata. `ui/table.rs` renders toolbar breadcrumbs/selection count/filter badge/export/schema/copy actions, filter bar with all 12 `FilterOperator::ALL` labels, `iced_table` header/cells (resizable dividers, Muji striping via extended palette, NULL dim, numeric right alignment, truncation tooltips, BLOB badge, selectable rows/cells), prev/next footer with loading-count state, read-only inspector modal (`COLUMNS`/`INDEXES`), and export preview modal with `rfd` save; UI constructor test builds all loading/error/empty/loaded/filter/inspector/export states. `app.rs` wires table messages/results with session/epoch/tab/request guards, debounce tasks, copy toasts, `/`/Cmd-Ctrl+F/B/R/C shortcuts, Esc modal dismissal, refresh/reconnect reloads, and heartbeat-loss invalidation. `iced_table` resize offset drag semantics fixed (commit on release, not per move). `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (32 `grid-app` + 29 `grid-core` unit tests), tiny-skia feature check, MySQL integration on local MySQL 9.7.1 `grid_test`, and isolated-HOME boot smoke passed. GUI click-through/screenshots were not automated (screen/accessibility/event permissions unavailable); table logic/widget construction is covered by tests and boot smoke. Windows/Linux builds remain deferred to Phase 7 CI.
 
 ---
 
@@ -633,6 +636,7 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-21 | Phase 1 | Implemented `grid-core` modules (`connection`, `schema`, `query`, `table`, `value`, `sql/{identifier,filters,table_page,export}`) with `MySqlConnectOptions`, typed `CellValue` decoding, `PoolManager`, `test_connection`, schema overview, `run_query`, `run_table_page`/`PageRequest`/`SortSpec`, `execute_action` + FK restore; ported SQL tests (20 unit tests) and added ignored MySQL integration test; clean fmt/clippy/test; integration passed on local MySQL 9.7.1 `grid_test` (Docker unavailable locally) | Phase 2: app shell, connections CRUD/test, `directories` config + keyring credentials, legacy JSON import |
 | 2026-12-21 | Phase 2 | Replaced spike UI with `GridApp` `Screen::{Connections, Workspace}` shell (`state/connections.rs`, `ui/connections.rs`, extended `theme.rs`): connections list/search, create/edit form (name/host/port/user/password/optional database, blank keeps saved password, clear-saved toggle, Enter saves), test with loading/success/error via `PoolManager::probe_connection` + `server_version`, delete confirm modal, legacy import confirm modal, toast banners, Esc handling, request-seq guard for form tests. Added `grid-core::storage`: `ProfileStore` (`directories` JSON, `version: 1`, `legacy_import_completed`, atomic 0600 writes, no passwords), `KeyringStore`/`SecretStore` (`keyring` 4.2 `v1`, service `Grid`), confirm-only `inspect_legacy_import`/`import_legacy` (keyring first, 0600 `.bak`, blank-password rewrite, rollback); added `server_version`, `probe_connection`, `close_profile`; workspace `rust-version` 1.88. Unit tests cover form/filtering, save/edit/delete keyring flow, keyring-unavailable failure, legacy inspect/prompt/import/skip/backup/rollback; real keyring integration passed on macOS Keychain; MySQL integration passed on local MySQL 9.7.1 `grid_test`; booted app with saved profiles and legacy fixture (file untouched before confirmation); fmt/clippy/test clean; tiny-skia feature check passes. Windows/Linux builds and GUI click-through deferred/not automated (no local toolchain or screen-capture permission) | Phase 3: workspace shell — sidebar, schema tree, tabs, heartbeat, shortcuts, request-id guards |
 | 2026-12-21 | Phase 3 | Added workspace shell: `state/workspace.rs` (workspace session/epoch/request-id guards, schema tree + ported Flutter search tests, tabs reuse/close/select, heartbeat health, cached-pool schema/heartbeat helpers) and `ui/workspace.rs` (sidebar search/New Query/refresh/skeleton/error/empty states, expandable schema tree, TBL/SQL tab strip, placeholders, offline banner/reconnect, error card, empty workspace quick actions/shortcuts, status bar); wired `GridApp` connect→schema load, 15s `time::every` heartbeat subscription only while connected, session/epoch/request guards, shortcuts `/` Cmd/Ctrl+F/B/R with focus, stale connect pool cleanup; made `PoolManager` map lock synchronous with `take_profile` to detach pools safely on leave and avoid close/reopen race; added tab/request/search/toggle state tests, integration detach coverage. fmt/clippy/16+27 tests/mysql integration/tiny-skia check/isolated-HOME boot smoke passed; GUI click-through not automated (no screen/accessibility/event permissions) | Phase 4: table browser (`TableTabState`, `iced_table` 50 rows, server pagination/sort/filter, guards, copy/inspector/export) |
+| 2026-12-22 | Phase 4 | Added table browser: `state/table.rs` (`TableTabState`, 50-row pages, sort asc→desc→clear, filter add/remove/clear + 350 ms debounce seq, request-id guards for page/inspector/export, selection/copy TSV payloads, resize commit-on-release, connection-loss invalidation, export preview/save) and `ui/table.rs` (Muji toolbar/filter bar/`iced_table` grid with resizable columns, striping, NULL dim, numeric alignment, truncation tooltips, BLOB badge, selectable rows/cells, pagination footer, schema inspector modal, export preview modal, UI construction tests); added `rfd` 0.17.2 and `grid-core` inspector SQL (`DESCRIBE`/`SHOW INDEX`) + database pool wrappers; wired `GridApp` table messages/guards/debounce/copy toasts/Cmd-Ctrl+C/Esc/refresh/reconnect/heartbeat-loss invalidation. fmt/clippy/32+29 tests/tiny-skia check/MySQL integration (page + inspector wrappers) + isolated-HOME boot smoke passed; GUI click-through not automated (permissions unavailable) | Phase 5: editing and CRUD (add/delete rows, inline edit, DDL actions, escaping tests, refresh schema/close dropped tabs) |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---

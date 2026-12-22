@@ -11,6 +11,8 @@ use grid_core::{
     get_schema_overview, ConnectionProfile, DatabaseSchema, PoolManager, SchemaOverview,
 };
 
+use super::table::TableTabState;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceStatus {
     Connecting,
@@ -173,13 +175,15 @@ pub enum TabKind {
     Query { database: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct WorkspaceTab {
     pub id: String,
     pub title: String,
     pub kind: TabKind,
-    /// Request id reserved for tab-scoped async results (table pages in
-    /// Phase 4, query results in Phase 6). Stale results are rejected.
+    /// Per-tab state for table-browser tabs.
+    pub table: Option<TableTabState>,
+    /// Request id reserved for tab-scoped async results (query results in
+    /// Phase 6). Stale results are rejected.
     request_id: u64,
 }
 
@@ -192,6 +196,7 @@ impl WorkspaceTab {
                 database: database.to_string(),
                 table: table.to_string(),
             },
+            table: Some(TableTabState::new(database, table)),
             request_id: 0,
         }
     }
@@ -203,6 +208,7 @@ impl WorkspaceTab {
             kind: TabKind::Query {
                 database: String::new(),
             },
+            table: None,
             request_id: 0,
         }
     }
@@ -212,6 +218,10 @@ impl WorkspaceTab {
             TabKind::Table { .. } => "TBL",
             TabKind::Query { .. } => "SQL",
         }
+    }
+
+    pub fn table_state(&self) -> Option<&TableTabState> {
+        self.table.as_ref()
     }
 
     pub fn table_target(&self) -> Option<(&str, &str)> {
@@ -285,7 +295,17 @@ impl WorkspaceState {
         self.schema.request_id = self.schema.request_id.wrapping_add(1);
         self.schema.loading = true;
         self.schema.error = None;
+        self.on_connection_lost();
         self.connection_epoch
+    }
+
+    /// Invalidate in-flight table/inspector work on every open table tab.
+    pub fn on_connection_lost(&mut self) {
+        for tab in &mut self.tabs {
+            if let Some(table) = tab.table.as_mut() {
+                table.on_connection_lost();
+            }
+        }
     }
 
     pub fn mark_connected(&mut self, version: String) {

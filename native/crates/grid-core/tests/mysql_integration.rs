@@ -6,9 +6,10 @@
 //! ```
 
 use grid_core::{
-    execute_action, get_schema_overview, quote_mysql_identifier, run_query, run_table_page,
-    test_connection, CellValue, ConnectionProfile, FilterOperator, PageRequest, PoolManager,
-    SortSpec, TableFilter,
+    describe_table_for_database, execute_action, get_schema_overview, quote_mysql_identifier,
+    run_describe_table, run_query, run_show_indexes, run_table_page, run_table_page_for_database,
+    show_indexes_for_database, test_connection, CellValue, ConnectionProfile, FilterOperator,
+    PageRequest, PoolManager, SortSpec, TableFilter,
 };
 
 struct Target {
@@ -224,6 +225,79 @@ async fn connect_schema_page_query_action_roundtrip() {
     assert_eq!(page.total_rows, 2);
     assert_eq!(page.result.rows.len(), 1);
     assert_eq!(page.result.rows[0][0], CellValue::UInt(3));
+
+    // Profile/database wrapper resolves the cached pool without reconnecting.
+    let page_via_profile = run_table_page_for_database(
+        &manager,
+        &profile,
+        target.password.as_deref(),
+        &target.database,
+        &request,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page_via_profile.total_rows, 2);
+    assert_eq!(page_via_profile.result.rows[0][0], CellValue::UInt(3));
+
+    // Read-only schema inspector queries: DESCRIBE + SHOW INDEX.
+    let described = run_describe_table(&pool, &table).await.unwrap();
+    let field_index = described
+        .columns
+        .iter()
+        .position(|column| column.name == "Field")
+        .expect("DESCRIBE must include Field");
+    let described_fields: Vec<String> = described
+        .rows
+        .iter()
+        .map(|row| row[field_index].display())
+        .collect();
+    assert_eq!(
+        described_fields,
+        [
+            "id",
+            "name",
+            "amount",
+            "note",
+            "payload",
+            "meta",
+            "created_at",
+            "happened_at",
+            "day",
+            "at_time"
+        ]
+    );
+    let described_via_profile = describe_table_for_database(
+        &manager,
+        &profile,
+        target.password.as_deref(),
+        &target.database,
+        &table,
+    )
+    .await
+    .unwrap();
+    assert_eq!(described_via_profile.rows.len(), described.rows.len());
+
+    let indexes = run_show_indexes(&pool, &table).await.unwrap();
+    assert!(!indexes.rows.is_empty());
+    let key_name_index = indexes
+        .columns
+        .iter()
+        .position(|column| column.name == "Key_name")
+        .expect("SHOW INDEX must include Key_name");
+    assert!(indexes
+        .rows
+        .iter()
+        .any(|row| row[key_name_index].display() == "PRIMARY"));
+    let indexes_via_profile = show_indexes_for_database(
+        &manager,
+        &profile,
+        target.password.as_deref(),
+        &target.database,
+        &table,
+    )
+    .await
+    .unwrap();
+    assert_eq!(indexes_via_profile.rows.len(), indexes.rows.len());
 
     // Execute action with FK toggle on one connection.
     let affected = execute_action(
