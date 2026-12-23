@@ -1,7 +1,7 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 4 complete (table browser); ready for Phase 5
-**Last updated:** 2026-12-22
+**Status:** In progress — Phase 5 complete (editing and CRUD); ready for Phase 6
+**Last updated:** 2026-12-23
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
 **Shipping app:** the Flutter app (`lib/`, `rust/`, `rust_builder/`) remains the source of truth until the Phase 7 cutover.
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 4 — Table browser (`[x]` complete 2026-12-22; ready for Phase 5) |
+| Current phase | Phase 5 — Editing and CRUD (`[x]` complete 2026-12-23; ready for Phase 6) |
 | Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell + table browser (`state/{workspace,table}.rs`, `ui/{workspace,table}.rs`: schema sidebar, tabs, heartbeat, shortcuts, iced_table 50-row pages, filters/sort, copy, inspector, export) |
+| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell + table browser with row editing/CRUD and database/table DDL dialogs (`state/{workspace,table}.rs`, `ui/{workspace,table}.rs`: schema sidebar, DDL actions/modals, tabs, heartbeat, shortcuts, iced_table 50-row pages, filters/sort, copy, inspector, export, add/delete/inline-edit/NULL toggle) |
 | Flutter app | Still the shipping app; do not delete |
-| Last decision | D18: table pages/inspector/export guarded by session + epoch + tab + request ids (plus filter debounce seq); inspector SQL in `grid-core`; per-database pools lazily created from keyring off the UI thread; `rfd` 0.17.2 pinned for MSRV 1.88; custom stack modals. D17: workspace async guards + cached pool heartbeat/schema + synchronous `take_profile` detach |
+| Last decision | D19: row mutations use full-row NULL-safe match (`<=>`) + `LIMIT 1`/`LIMIT n`, add-row omits empty dialog fields, inline edits are type-validated in `grid-core` (Enter commit, Tab next, Esc cancel, explicit NULL toggle, errors keep editor open, local cell update + refetch on success), DDL dialogs carry request ids and refresh schema/close affected tabs+pools. D18: table pages/inspector/export guarded by session + epoch + tab + request ids (plus filter debounce seq); inspector SQL in `grid-core`; per-database pools lazily created from keyring off the UI thread; `rfd` 0.17.2 pinned for MSRV 1.88; custom stack modals |
 | Blockers | None |
-| Open gate | None — Phase 4 closed 2026-12-22 (state/UI construct tests, MySQL integration, tiny-skia check, boot smoke; Windows/Linux builds and GUI click-through deferred) |
+| Open gate | None — Phase 5 closed 2026-12-23 (state/UI construct tests, MySQL mutation/DDL integration, tiny-skia check, boot smoke; Windows/Linux builds and GUI click-through deferred) |
 
-**Next action:** start Phase 5 — editing and CRUD (add/delete rows, inline edit, database/table DDL actions with confirmations, escaping tests, refresh schema and close dropped tabs).
+**Next action:** start Phase 6 — query editor (query tab with `iced-code-editor`, run/cancel with elapsed time + row count, result grid reuse, error panel, full-result parity, history, DDL/DML affected rows, focus management).
 
 ---
 
@@ -106,6 +106,7 @@ Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of
 | D16 | `PoolManager::probe_connection` (throwaway single-connection pool + `grid-core::server_version`) replaces the Flutter `ConnectionManager` for form/card tests; `PoolManager::close_profile` drops all cached pools for a profile after edit/delete, and `GridApp` reads/writes keyring + config off the UI thread on `spawn_blocking`. | Testing an edited/unsaved profile must not poison or reuse cached pools; all SQL (including version lookup) stays in `grid-core`; UI never blocks on keyring/file I/O | Accepted |
 | D17 | Workspace async results use workspace session id + connection epoch + schema/tab request ids; schema/heartbeat read only cached pools (`cached_pool`, `check_cached_connection`) without keyring access; leaving a workspace synchronously detaches pools via `PoolManager::take_profile` and closes them off the UI thread. | Late connect/schema/heartbeat results after leave/reconnect/refresh are dropped; reconnect never reads credentials to start a schema load or creates extra pools; immediate reopen cannot race an old close task and lose the new pool; all SQL stays in `grid-core`. | Accepted |
 | D18 | Table browser state lives per tab in `TableTabState`; page/sort/filter results carry workspace session + connection epoch + tab + request ids and filter typing debounces 350 ms with a monotonic seq; inspector SQL (`DESCRIBE` + `SHOW INDEX`) lives in `grid-core` (`sql/inspector.rs` + profile/database pool wrappers) and lazily opens per-database pools after reading keyring off the UI thread; save dialog uses `rfd` 0.17.2 (0.18 needs Rust 1.92; workspace MSRV 1.88); table modals reuse the custom opaque `stack!` overlay rather than adding `iced_aw`. | Matches Flutter 50-row pages, filter operators, sort cycle, copy/inspector/export behavior while keeping all SQL in `grid-core`; request/debounce guards drop stale pages on filter/sort/page changes and connection loss; tab-scoped state survives tab switches; pinned `rfd` stays on MSRV 1.88 and custom modals keep the Muji flat style. | Accepted |
+| D19 | Editing/CRUD keeps all SQL in `grid-core` (`sql/mutation.rs` + `mutation.rs`): add-row omits empty dialog fields so MySQL defaults apply (`INSERT INTO t () VALUES ()` when all empty); inline-cell updates match the full original row with NULL-safe `<=>` on every column and `LIMIT 1`; deletes match each selected full row with OR'd `<=>` conditions and `LIMIT n` (instead of Flutter's first-column key assumption); inline input is type-validated (`EditValue`/`parse_edit_value`/`is_editable_type`, BLOB/binary read-only) with explicit NULL toggle, Enter commit, Tab/Shift+Tab next/previous editable cell, Esc cancel; failures keep the editor/dialog open with the MySQL error, successes apply the cell locally and refetch; DDL dialogs (`create/rename/drop database`, `create/clone/truncate/drop table` with duplicate-data and FK-check options) carry request ids, keep errors open, close affected tabs + cached database pools, and refresh the schema. String literals escape quotes, backslashes and control chars (`escape_mysql_string`); identifiers use `quote_mysql_identifier`. | Matches current mutation/DDL behavior without assuming a primary key; prevents duplicate-row mass updates/deletes and SQL injection through identifiers/values; per-statement FK toggle uses `execute_action` on one connection and always restores checks; guarded request ids drop late results after reconnect/close. | Accepted |
 
 ### Rejected options (short)
 
@@ -447,22 +448,24 @@ Tasks:
 
 ### Phase 5 — Editing and CRUD
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete (2026-12-23)
 **Estimate:** 4–5 days
 **Goal:** parity with add/delete/inline edit and database/table actions.
 
 Tasks:
 
-- [ ] Add row: replicate `_addNewRow` semantics (inspect `TableDataView` first; likely `INSERT` with defaults) and refresh.
-- [ ] Delete selected rows with confirmation; FK-check toggle where current app uses it.
-- [ ] Inline edit: click/Enter to edit, type-aware input, Enter commit, Esc cancel, Tab next; update via primary key or full row match (document the chosen strategy).
-- [ ] Handle optimistic update vs refetch; show error and keep the editor open on failure.
-- [ ] Database CRUD: create, rename (migrate tables), drop; confirm destructive actions.
-- [ ] Table CRUD: create, clone (structure/data), truncate, drop; FK toggle where applicable.
-- [ ] SQL identifier/value escaping tests for every mutation path.
-- [ ] Refresh schema after DDL; close tabs for dropped tables.
+- [x] Add row: replicate `_addNewRow` semantics (inspect `TableDataView` first; likely `INSERT` with defaults) and refresh.
+- [x] Delete selected rows with confirmation; FK-check toggle where current app uses it.
+- [x] Inline edit: click/Enter to edit, type-aware input, Enter commit, Esc cancel, Tab next; update via primary key or full row match (document the chosen strategy).
+- [x] Handle optimistic update vs refetch; show error and keep the editor open on failure.
+- [x] Database CRUD: create, rename (migrate tables), drop; confirm destructive actions.
+- [x] Table CRUD: create, clone (structure/data), truncate, drop; FK toggle where applicable.
+- [x] SQL identifier/value escaping tests for every mutation path.
+- [x] Refresh schema after DDL; close tabs for dropped tables.
 
 **Gate:** all current mutation paths work; destructive actions require confirmation; no SQL injection via identifiers/values; tests cover escaping.
+
+**Gate evidence:** `grid-core::sql::mutation` adds pure builders (`build_insert_row_sql`, `build_update_cell_sql`, `build_delete_rows_sql`, `build_create_database_sql`, `build_drop_database_sql`, `build_create_table_sql`, `build_clone_table_sql`, `build_truncate_table_sql`, `build_drop_table_sql`, `build_rename_database_sql`) plus `escape_mysql_string`/`mysql_string_literal`/`cell_value_sql_literal`, `EditValue`/`parse_edit_value`/`is_editable_type`; 7 unit tests cover quote/backslash/control-char escaping, typed cell literals, NULL-safe full-row matches with limits, identifier quoting with embedded backticks, clone structure/data, and multi-table database rename SQL. `grid-core::mutation` adds async wrappers (`insert_row_for_database`, `update_cell_for_database`, `delete_rows_for_database`, `create_table_for_database`, `clone_table_for_database`, `truncate_table_for_database`, `drop_table_for_database`, `create_database_for_server`, `rename_database_for_server`, `drop_database_for_server`) using per-database pools and `execute_action` FK toggling; `CoreError::InvalidInput` covers missing row-match columns. MySQL integration `mutation_and_ddl_roundtrip` exercises insert/default-omission, escaped values, full-row update with NULL-safe matching, delete limits, clone with/without data, truncate, FK-off drop, database create/rename/drop, and schema refresh on local MySQL 9.7.1 `grid_test`. `TableTabState` adds add-row/delete-confirm/inline-edit state with request-id guards, type validation, explicit NULL toggle, Tab/Shift+Tab next/previous editable cell (skipping BLOBs), Esc priority, optimistic local cell update + refetch, stale/late result rejection, and connection-loss failure states. `WorkspaceState` adds request-id-guarded DDL dialog state for create/rename/drop database and create/clone/truncate/drop table with name validation, duplicate-data/FK options, tab closing for dropped/renamed databases/tables, pool-close hints, and connection-loss recovery. `ui/table.rs` renders toolbar `+ ADD ROW`/`DELETE`, add-row and delete-confirm modals (error banners, disabled while saving), in-grid inline cell editor + edit strip with NULL toggle/cancel/save/error. `ui/workspace.rs` renders sidebar create/rename/drop database and clone/truncate/drop table actions with tooltips and DDL confirmation/form modals. `app.rs` wires table mutation and DDL tasks with session/epoch/tab/request guards, `TableMutationFinished`/`DdlFinished`, refetch/schema refresh/reload tabs, toast messages, Enter edit shortcut, Tab edit navigation, and Esc dismissal order. `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (44 `grid-app` + 38 `grid-core` unit tests), tiny-skia feature check, MySQL integration on local MySQL 9.7.1 `grid_test`, and isolated-HOME boot smoke passed. GUI click-through/screenshots were not automated; editing/DDL logic and widget construction are covered by tests and boot smoke. Windows/Linux builds remain deferred to Phase 7 CI.
 
 ---
 
@@ -520,23 +523,23 @@ Tasks:
 | Connections CRUD | `connections_page.dart`, `create_connection_page.dart` | `ui/connections.rs` | 2 | `[x]` |
 | Saved connections | `ConnectionStorage` (plaintext JSON) | `directories` JSON + keyring | 2 | `[x]` |
 | Test connection | `test_mysql_connection` | `PoolManager::probe_connection` | 2 | `[x]` |
-| Schema overview | `get_mysql_schema_overview` | `grid-core::schema` | 1/3 | `[ ]` |
-| Workspace shell | `workspace_page.dart` | `ui/workspace.rs` | 3 | `[ ]` |
-| Schema sidebar | `workspace_sidebar.dart` | `ui/sidebar.rs` | 3 | `[ ]` |
-| Tabs | `workspace_tabs_bar.dart` | `ui/tabs.rs` | 3 | `[ ]` |
-| Heartbeat 15s | `WorkspaceController` timer | `Subscription` | 3 | `[ ]` |
-| Table page 50 rows | `TableDataView` + `runMysqlTablePage` | `grid-core::table` + `iced_table` | 4 | `[ ]` |
-| Sort | `buildTablePageOrderByClause` | `sql/table_page.rs` | 4 | `[ ]` |
-| Multi-filter | `TableFilter`, `_TableFilterBar` | `sql/filters.rs` + `ui/filter_bar.rs` | 4 | `[ ]` |
-| Filter SQL export | `buildFilteredSelectSql`, `buildSqlExportFileName` | `sql/export.rs` + `rfd` | 4 | `[ ]` |
-| Copy results | `_copyResultsToClipboard` | `ui/table.rs` | 4 | `[ ]` |
-| Schema inspector | `_SchemaInspectorDialog` | `ui/schema_inspector.rs` | 4 | `[ ]` |
-| Add row | `_addNewRow` | `grid-core::table::insert` | 5 | `[ ]` |
-| Delete rows | `_deleteSelectedRows` | `grid-core::table::delete` | 5 | `[ ]` |
-| Inline edit | `InlineEditCell` | `ui/table.rs` editor cell | 5 | `[ ]` |
-| DB create/rename/drop | `WorkspaceController` + `DatabaseService` | `grid-core::schema` + dialogs | 5 | `[ ]` |
-| Table create/clone/truncate/drop | same | `grid-core::schema` + dialogs | 5 | `[ ]` |
-| FK toggle | `execute_mysql_action` | `grid-core::execute` | 5 | `[ ]` |
+| Schema overview | `get_mysql_schema_overview` | `grid-core::schema` | 1/3 | `[x]` |
+| Workspace shell | `workspace_page.dart` | `ui/workspace.rs` | 3 | `[x]` |
+| Schema sidebar | `workspace_sidebar.dart` | `ui/sidebar.rs` | 3 | `[x]` |
+| Tabs | `workspace_tabs_bar.dart` | `ui/tabs.rs` | 3 | `[x]` |
+| Heartbeat 15s | `WorkspaceController` timer | `Subscription` | 3 | `[x]` |
+| Table page 50 rows | `TableDataView` + `runMysqlTablePage` | `grid-core::table` + `iced_table` | 4 | `[x]` |
+| Sort | `buildTablePageOrderByClause` | `sql/table_page.rs` | 4 | `[x]` |
+| Multi-filter | `TableFilter`, `_TableFilterBar` | `sql/filters.rs` + `ui/filter_bar.rs` | 4 | `[x]` |
+| Filter SQL export | `buildFilteredSelectSql`, `buildSqlExportFileName` | `sql/export.rs` + `rfd` | 4 | `[x]` |
+| Copy results | `_copyResultsToClipboard` | `ui/table.rs` | 4 | `[x]` |
+| Schema inspector | `_SchemaInspectorDialog` | `ui/schema_inspector.rs` | 4 | `[x]` |
+| Add row | `_addNewRow` | `grid-core::table::insert` | 5 | `[x]` |
+| Delete rows | `_deleteSelectedRows` | `grid-core::table::delete` | 5 | `[x]` |
+| Inline edit | `InlineEditCell` | `ui/table.rs` editor cell | 5 | `[x]` |
+| DB create/rename/drop | `WorkspaceController` + `DatabaseService` | `grid-core::schema` + dialogs | 5 | `[x]` |
+| Table create/clone/truncate/drop | same | `grid-core::schema` + dialogs | 5 | `[x]` |
+| FK toggle | `execute_mysql_action` | `grid-core::execute` | 5 | `[x]` |
 | Query editor | `QueryEditorView` | `iced-code-editor` | 6 | `[ ]` |
 | Window maximize | native runner tweaks | `window::Settings` | 2 | `[x]` |
 | Muji theme | `muji_theme.dart` | `theme.rs` | 0/2 | `[x]` |
@@ -637,6 +640,7 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-21 | Phase 2 | Replaced spike UI with `GridApp` `Screen::{Connections, Workspace}` shell (`state/connections.rs`, `ui/connections.rs`, extended `theme.rs`): connections list/search, create/edit form (name/host/port/user/password/optional database, blank keeps saved password, clear-saved toggle, Enter saves), test with loading/success/error via `PoolManager::probe_connection` + `server_version`, delete confirm modal, legacy import confirm modal, toast banners, Esc handling, request-seq guard for form tests. Added `grid-core::storage`: `ProfileStore` (`directories` JSON, `version: 1`, `legacy_import_completed`, atomic 0600 writes, no passwords), `KeyringStore`/`SecretStore` (`keyring` 4.2 `v1`, service `Grid`), confirm-only `inspect_legacy_import`/`import_legacy` (keyring first, 0600 `.bak`, blank-password rewrite, rollback); added `server_version`, `probe_connection`, `close_profile`; workspace `rust-version` 1.88. Unit tests cover form/filtering, save/edit/delete keyring flow, keyring-unavailable failure, legacy inspect/prompt/import/skip/backup/rollback; real keyring integration passed on macOS Keychain; MySQL integration passed on local MySQL 9.7.1 `grid_test`; booted app with saved profiles and legacy fixture (file untouched before confirmation); fmt/clippy/test clean; tiny-skia feature check passes. Windows/Linux builds and GUI click-through deferred/not automated (no local toolchain or screen-capture permission) | Phase 3: workspace shell — sidebar, schema tree, tabs, heartbeat, shortcuts, request-id guards |
 | 2026-12-21 | Phase 3 | Added workspace shell: `state/workspace.rs` (workspace session/epoch/request-id guards, schema tree + ported Flutter search tests, tabs reuse/close/select, heartbeat health, cached-pool schema/heartbeat helpers) and `ui/workspace.rs` (sidebar search/New Query/refresh/skeleton/error/empty states, expandable schema tree, TBL/SQL tab strip, placeholders, offline banner/reconnect, error card, empty workspace quick actions/shortcuts, status bar); wired `GridApp` connect→schema load, 15s `time::every` heartbeat subscription only while connected, session/epoch/request guards, shortcuts `/` Cmd/Ctrl+F/B/R with focus, stale connect pool cleanup; made `PoolManager` map lock synchronous with `take_profile` to detach pools safely on leave and avoid close/reopen race; added tab/request/search/toggle state tests, integration detach coverage. fmt/clippy/16+27 tests/mysql integration/tiny-skia check/isolated-HOME boot smoke passed; GUI click-through not automated (no screen/accessibility/event permissions) | Phase 4: table browser (`TableTabState`, `iced_table` 50 rows, server pagination/sort/filter, guards, copy/inspector/export) |
 | 2026-12-22 | Phase 4 | Added table browser: `state/table.rs` (`TableTabState`, 50-row pages, sort asc→desc→clear, filter add/remove/clear + 350 ms debounce seq, request-id guards for page/inspector/export, selection/copy TSV payloads, resize commit-on-release, connection-loss invalidation, export preview/save) and `ui/table.rs` (Muji toolbar/filter bar/`iced_table` grid with resizable columns, striping, NULL dim, numeric alignment, truncation tooltips, BLOB badge, selectable rows/cells, pagination footer, schema inspector modal, export preview modal, UI construction tests); added `rfd` 0.17.2 and `grid-core` inspector SQL (`DESCRIBE`/`SHOW INDEX`) + database pool wrappers; wired `GridApp` table messages/guards/debounce/copy toasts/Cmd-Ctrl+C/Esc/refresh/reconnect/heartbeat-loss invalidation. fmt/clippy/32+29 tests/tiny-skia check/MySQL integration (page + inspector wrappers) + isolated-HOME boot smoke passed; GUI click-through not automated (permissions unavailable) | Phase 5: editing and CRUD (add/delete rows, inline edit, DDL actions, escaping tests, refresh schema/close dropped tabs) |
+| 2026-12-23 | Phase 5 | Added editing and CRUD: `grid-core` pure mutation/DDL SQL builders + string/cell escaping + typed `EditValue` validation (7 unit tests) and async wrappers (`insert`/`update`/`delete` rows, database/table DDL, FK toggle via `execute_action`); MySQL `mutation_and_ddl_roundtrip` integration test. `grid-app` table add-row/delete-confirm/inline-edit state + modals/in-grid editor + NULL toggle + Enter/Tab/Esc handling + local update/refetch/error-retention/stale guards; workspace DDL dialog state + sidebar actions + create/rename/drop database and create/clone/truncate/drop table modals with confirmations, FK/duplicate-data options, schema refresh, affected tab/pool cleanup. fmt/clippy/44+38 tests/tiny-skia check/MySQL integration/isolated-HOME boot smoke passed; GUI click-through not automated | Phase 6: query editor (`iced-code-editor`, run/cancel, result grid reuse, error panel, history, focus) |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---

@@ -8,7 +8,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use grid_core::{
-    get_schema_overview, ConnectionProfile, DatabaseSchema, PoolManager, SchemaOverview,
+    clone_table_for_database, create_database_for_server, create_table_for_database,
+    drop_database_for_server, drop_table_for_database, get_schema_overview,
+    rename_database_for_server, truncate_table_for_database, ConnectionProfile, DatabaseSchema,
+    PoolManager, SchemaOverview, SecretStore,
 };
 
 use super::table::TableTabState;
@@ -252,6 +255,124 @@ impl WorkspaceTab {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DdlDialogKind {
+    CreateDatabase,
+    RenameDatabase { old: String, tables: Vec<String> },
+    DropDatabase { database: String },
+    CreateTable { database: String },
+    CloneTable { database: String, table: String },
+    TruncateTable { database: String, table: String },
+    DropTable { database: String, table: String },
+}
+
+impl DdlDialogKind {
+    pub fn is_form(&self) -> bool {
+        matches!(
+            self,
+            DdlDialogKind::CreateDatabase
+                | DdlDialogKind::RenameDatabase { .. }
+                | DdlDialogKind::CreateTable { .. }
+                | DdlDialogKind::CloneTable { .. }
+        )
+    }
+
+    pub fn is_destructive(&self) -> bool {
+        matches!(
+            self,
+            DdlDialogKind::DropDatabase { .. }
+                | DdlDialogKind::TruncateTable { .. }
+                | DdlDialogKind::DropTable { .. }
+        )
+    }
+
+    pub fn has_fk_checkbox(&self) -> bool {
+        matches!(
+            self,
+            DdlDialogKind::TruncateTable { .. } | DdlDialogKind::DropTable { .. }
+        )
+    }
+}
+
+/// A validated DDL operation handed to the async runner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DdlRequest {
+    CreateDatabase {
+        name: String,
+    },
+    RenameDatabase {
+        old: String,
+        new: String,
+        tables: Vec<String>,
+    },
+    DropDatabase {
+        database: String,
+    },
+    CreateTable {
+        database: String,
+        table: String,
+    },
+    CloneTable {
+        database: String,
+        table: String,
+        new_name: String,
+        duplicate_data: bool,
+    },
+    TruncateTable {
+        database: String,
+        table: String,
+        disable_fk: bool,
+    },
+    DropTable {
+        database: String,
+        table: String,
+        disable_fk: bool,
+    },
+}
+
+impl DdlRequest {
+    /// Database whose cached pool can be closed after the operation succeeds.
+    pub fn close_pool_database(&self) -> Option<&str> {
+        match self {
+            DdlRequest::DropDatabase { database }
+            | DdlRequest::RenameDatabase { old: database, .. } => Some(database),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct DdlDialogState {
+    pub kind: DdlDialogKind,
+    pub name: String,
+    pub duplicate_data: bool,
+    pub disable_fk: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub request_id: u64,
+    pending: Option<DdlRequest>,
+}
+
+#[derive(Debug)]
+pub struct DdlPlan {
+    pub request_id: u64,
+    pub request: DdlRequest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DdlSuccess {
+    pub message: String,
+    pub close_pool_database: Option<String>,
+    pub reload_tables: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DdlApply {
+    Stale,
+    Failed,
+    Succeeded(DdlSuccess),
+}
+
 #[derive(Debug)]
 pub struct WorkspaceState {
     pub session_id: u64,
@@ -266,6 +387,8 @@ pub struct WorkspaceState {
     /// from a previous attempt are ignored.
     pub connection_epoch: u64,
     pub heartbeat_seq: u64,
+    pub ddl_dialog: Option<DdlDialogState>,
+    pub ddl_seq: u64,
     query_sequence: u64,
 }
 
@@ -282,6 +405,8 @@ impl WorkspaceState {
             sidebar_visible: true,
             connection_epoch: 0,
             heartbeat_seq: 0,
+            ddl_dialog: None,
+            ddl_seq: 0,
             query_sequence: 0,
         }
     }
@@ -301,6 +426,7 @@ impl WorkspaceState {
 
     /// Invalidate in-flight table/inspector work on every open table tab.
     pub fn on_connection_lost(&mut self) {
+        self.fail_ddl_on_connection_loss();
         for tab in &mut self.tabs {
             if let Some(table) = tab.table.as_mut() {
                 table.on_connection_lost();
@@ -389,6 +515,250 @@ impl WorkspaceState {
         }
     }
 
+    // -- DDL dialogs ---------------------------------------------------------
+
+    pub fn open_ddl_dialog(&mut self, kind: DdlDialogKind) -> bool {
+        if !matches!(self.status, WorkspaceStatus::Connected(_))
+            || self.ddl_dialog.as_ref().is_some_and(|dialog| dialog.busy)
+            || self.ddl_dialog.is_some()
+        {
+            return false;
+        }
+        let name = match &kind {
+            DdlDialogKind::RenameDatabase { old, .. } => old.clone(),
+            DdlDialogKind::CloneTable { table, .. } => format!("{table}_copy"),
+            _ => String::new(),
+        };
+        let duplicate_data = matches!(kind, DdlDialogKind::CloneTable { .. });
+        self.ddl_seq = self.ddl_seq.wrapping_add(1);
+        self.ddl_dialog = Some(DdlDialogState {
+            kind,
+            name,
+            duplicate_data,
+            disable_fk: false,
+            busy: false,
+            error: None,
+            request_id: 0,
+            pending: None,
+        });
+        true
+    }
+
+    pub fn update_ddl_name(&mut self, value: String) -> bool {
+        let Some(dialog) = self.ddl_dialog.as_mut() else {
+            return false;
+        };
+        if dialog.busy {
+            return false;
+        }
+        dialog.name = value;
+        dialog.error = None;
+        true
+    }
+
+    pub fn toggle_ddl_duplicate_data(&mut self) -> bool {
+        let Some(dialog) = self.ddl_dialog.as_mut() else {
+            return false;
+        };
+        if dialog.busy {
+            return false;
+        }
+        dialog.duplicate_data = !dialog.duplicate_data;
+        true
+    }
+
+    pub fn toggle_ddl_disable_fk(&mut self) -> bool {
+        let Some(dialog) = self.ddl_dialog.as_mut() else {
+            return false;
+        };
+        if dialog.busy {
+            return false;
+        }
+        dialog.disable_fk = !dialog.disable_fk;
+        true
+    }
+
+    pub fn close_ddl_dialog(&mut self) -> bool {
+        if self.ddl_dialog.as_ref().is_none_or(|dialog| dialog.busy) {
+            return false;
+        }
+        self.ddl_dialog = None;
+        self.ddl_seq = self.ddl_seq.wrapping_add(1);
+        true
+    }
+
+    pub fn ddl_busy(&self) -> bool {
+        self.ddl_dialog.as_ref().is_some_and(|dialog| dialog.busy)
+    }
+
+    pub fn submit_ddl(&mut self) -> Option<DdlPlan> {
+        let dialog = self.ddl_dialog.as_mut()?;
+        if dialog.busy {
+            return None;
+        }
+        let name = dialog.name.trim().to_string();
+        let request = match &dialog.kind {
+            DdlDialogKind::CreateDatabase => {
+                if name.is_empty() {
+                    dialog.error = Some("Enter a database name.".to_string());
+                    return None;
+                }
+                DdlRequest::CreateDatabase { name }
+            }
+            DdlDialogKind::RenameDatabase { old, tables } => {
+                if name.is_empty() {
+                    dialog.error = Some("Enter a new database name.".to_string());
+                    return None;
+                }
+                if name == *old {
+                    dialog.error = Some("Enter a different database name.".to_string());
+                    return None;
+                }
+                DdlRequest::RenameDatabase {
+                    old: old.clone(),
+                    new: name,
+                    tables: tables.clone(),
+                }
+            }
+            DdlDialogKind::DropDatabase { database } => DdlRequest::DropDatabase {
+                database: database.clone(),
+            },
+            DdlDialogKind::CreateTable { database } => {
+                if name.is_empty() {
+                    dialog.error = Some("Enter a table name.".to_string());
+                    return None;
+                }
+                DdlRequest::CreateTable {
+                    database: database.clone(),
+                    table: name,
+                }
+            }
+            DdlDialogKind::CloneTable { database, table } => {
+                if name.is_empty() {
+                    dialog.error = Some("Enter a name for the cloned table.".to_string());
+                    return None;
+                }
+                if name == *table {
+                    dialog.error =
+                        Some("Choose a different name for the cloned table.".to_string());
+                    return None;
+                }
+                DdlRequest::CloneTable {
+                    database: database.clone(),
+                    table: table.clone(),
+                    new_name: name,
+                    duplicate_data: dialog.duplicate_data,
+                }
+            }
+            DdlDialogKind::TruncateTable { database, table } => DdlRequest::TruncateTable {
+                database: database.clone(),
+                table: table.clone(),
+                disable_fk: dialog.disable_fk,
+            },
+            DdlDialogKind::DropTable { database, table } => DdlRequest::DropTable {
+                database: database.clone(),
+                table: table.clone(),
+                disable_fk: dialog.disable_fk,
+            },
+        };
+
+        self.ddl_seq = self.ddl_seq.wrapping_add(1);
+        let request_id = self.ddl_seq;
+        let dialog = self.ddl_dialog.as_mut()?;
+        dialog.busy = true;
+        dialog.error = None;
+        dialog.request_id = request_id;
+        dialog.pending = Some(request.clone());
+        Some(DdlPlan {
+            request_id,
+            request,
+        })
+    }
+
+    pub fn apply_ddl_result(&mut self, request_id: u64, result: Result<u64, String>) -> DdlApply {
+        let Some(dialog) = self.ddl_dialog.as_mut() else {
+            return DdlApply::Stale;
+        };
+        if request_id == 0 || dialog.request_id != request_id {
+            return DdlApply::Stale;
+        }
+        match result {
+            Ok(_) => {
+                let request = dialog.pending.clone();
+                self.ddl_dialog = None;
+                self.ddl_seq = self.ddl_seq.wrapping_add(1);
+                let Some(request) = request else {
+                    return DdlApply::Stale;
+                };
+                let (message, reload_tables) = match &request {
+                    DdlRequest::CreateDatabase { name } => {
+                        (format!("Database '{name}' created."), false)
+                    }
+                    DdlRequest::RenameDatabase { old, new, .. } => {
+                        self.close_tabs_for_database(old);
+                        (format!("Database renamed from '{old}' to '{new}'."), false)
+                    }
+                    DdlRequest::DropDatabase { database } => {
+                        self.close_tabs_for_database(database);
+                        (format!("Database '{database}' dropped."), false)
+                    }
+                    DdlRequest::CreateTable { table, .. } => {
+                        (format!("Table '{table}' created."), false)
+                    }
+                    DdlRequest::CloneTable {
+                        table, new_name, ..
+                    } => (format!("Table '{table}' cloned to '{new_name}'."), false),
+                    DdlRequest::TruncateTable { table, .. } => {
+                        (format!("Table '{table}' truncated."), true)
+                    }
+                    DdlRequest::DropTable {
+                        database, table, ..
+                    } => {
+                        self.close_table_tab(database, table);
+                        (format!("Table '{table}' dropped."), false)
+                    }
+                };
+                DdlApply::Succeeded(DdlSuccess {
+                    message,
+                    close_pool_database: request.close_pool_database().map(str::to_string),
+                    reload_tables,
+                })
+            }
+            Err(error) => {
+                dialog.busy = false;
+                dialog.error = Some(error);
+                DdlApply::Failed
+            }
+        }
+    }
+
+    pub fn fail_ddl_on_connection_loss(&mut self) {
+        if let Some(dialog) = self.ddl_dialog.as_mut() {
+            if dialog.busy {
+                dialog.busy = false;
+                dialog.request_id = 0;
+                dialog.error = Some("Connection lost. Reconnect before trying again.".to_string());
+            }
+        }
+    }
+
+    pub fn close_tabs_for_database(&mut self, database: &str) {
+        let ids: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.database() == database)
+            .map(|tab| tab.id.clone())
+            .collect();
+        for id in ids {
+            self.close_tab(&id);
+        }
+    }
+
+    pub fn close_table_tab(&mut self, database: &str, table: &str) {
+        let id = format!("table_{database}_{table}");
+        self.close_tab(&id);
+    }
+
     pub fn active_tab(&self) -> Option<&WorkspaceTab> {
         let active = self.active_tab.as_deref()?;
         self.tabs.iter().find(|tab| tab.id == active)
@@ -426,6 +796,86 @@ pub async fn load_schema(
     get_schema_overview(&mysql_pool)
         .await
         .map_err(|error| error.to_string())
+}
+
+async fn read_secret(
+    secrets: Arc<dyn SecretStore>,
+    profile_id: String,
+) -> Result<Option<String>, String> {
+    tokio::task::spawn_blocking(move || secrets.get_password(&profile_id))
+        .await
+        .map_err(|error| format!("Keyring task failed: {error}"))?
+        .map_err(|error| format!("Could not read saved password: {error}"))
+}
+
+/// Run a DDL request, reading the saved password off the UI thread only when
+/// the required pool is not cached yet.
+pub async fn run_ddl(
+    pool: Arc<PoolManager>,
+    secrets: Arc<dyn SecretStore>,
+    profile: ConnectionProfile,
+    request: DdlRequest,
+) -> Result<u64, String> {
+    let pool_database = match &request {
+        DdlRequest::CreateDatabase { .. }
+        | DdlRequest::RenameDatabase { .. }
+        | DdlRequest::DropDatabase { .. } => None,
+        DdlRequest::CreateTable { database, .. }
+        | DdlRequest::CloneTable { database, .. }
+        | DdlRequest::TruncateTable { database, .. }
+        | DdlRequest::DropTable { database, .. } => Some(database.as_str()),
+    };
+    let password = if pool.cached_pool(&profile, pool_database).await.is_some() {
+        None
+    } else {
+        read_secret(secrets, profile.id.clone()).await?
+    };
+    let password = password.as_deref();
+    let result = match &request {
+        DdlRequest::CreateDatabase { name } => {
+            create_database_for_server(&pool, &profile, password, name).await
+        }
+        DdlRequest::RenameDatabase { old, new, tables } => {
+            rename_database_for_server(&pool, &profile, password, old, new, tables).await
+        }
+        DdlRequest::DropDatabase { database } => {
+            drop_database_for_server(&pool, &profile, password, database).await
+        }
+        DdlRequest::CreateTable { database, table } => {
+            create_table_for_database(&pool, &profile, password, database, table).await
+        }
+        DdlRequest::CloneTable {
+            database,
+            table,
+            new_name,
+            duplicate_data,
+        } => {
+            clone_table_for_database(
+                &pool,
+                &profile,
+                password,
+                database,
+                table,
+                new_name,
+                *duplicate_data,
+            )
+            .await
+        }
+        DdlRequest::TruncateTable {
+            database,
+            table,
+            disable_fk,
+        } => {
+            truncate_table_for_database(&pool, &profile, password, database, table, *disable_fk)
+                .await
+        }
+        DdlRequest::DropTable {
+            database,
+            table,
+            disable_fk,
+        } => drop_table_for_database(&pool, &profile, password, database, table, *disable_fk).await,
+    };
+    result.map_err(|error| error.to_string())
 }
 
 /// Heartbeat check against the cached pool (`SELECT 1`).
@@ -647,6 +1097,239 @@ mod tests {
         assert!(!tab.accepts_request(first));
         assert!(tab.accepts_request(second));
         assert!(!tab.accepts_request(0));
+    }
+
+    #[test]
+    fn ddl_dialog_validates_names_and_tracks_busy_state() {
+        let mut state = workspace();
+        assert!(
+            !state.open_ddl_dialog(DdlDialogKind::CreateDatabase),
+            "DDL requires a connected workspace"
+        );
+        let epoch = state.begin_connect();
+        state.mark_connected("9.7.1".to_string());
+        assert_eq!(state.connection_epoch, epoch);
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::CreateDatabase));
+        assert!(!state.open_ddl_dialog(DdlDialogKind::CreateDatabase));
+        assert!(state.submit_ddl().is_none());
+        assert_eq!(
+            state.ddl_dialog.as_ref().unwrap().error.as_deref(),
+            Some("Enter a database name.")
+        );
+
+        assert!(state.update_ddl_name("  reports  ".into()));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request,
+            DdlRequest::CreateDatabase {
+                name: "reports".into()
+            }
+        );
+        assert!(state.ddl_busy());
+        assert!(!state.close_ddl_dialog());
+        assert!(state.submit_ddl().is_none());
+
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id + 1, Ok(0)),
+            DdlApply::Stale
+        );
+        assert!(state.ddl_busy());
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Err("boom".into())),
+            DdlApply::Failed
+        );
+        assert!(!state.ddl_busy());
+        assert_eq!(
+            state.ddl_dialog.as_ref().unwrap().error.as_deref(),
+            Some("boom")
+        );
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Ok(0)),
+            DdlApply::Succeeded(DdlSuccess {
+                message: "Database 'reports' created.".into(),
+                close_pool_database: None,
+                reload_tables: false,
+            })
+        );
+        assert!(state.ddl_dialog.is_none());
+    }
+
+    #[test]
+    fn ddl_clone_rename_and_fk_options_are_passed_to_requests() {
+        let mut state = workspace();
+        state.begin_connect();
+        state.mark_connected("9.7.1".to_string());
+        let request = state.begin_schema_load();
+        state.apply_schema_result(request, Ok(overview(&[("shop", &["orders", "customers"])])));
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::CloneTable {
+            database: "shop".into(),
+            table: "orders".into(),
+        }));
+        {
+            let dialog = state.ddl_dialog.as_ref().unwrap();
+            assert_eq!(dialog.name, "orders_copy");
+            assert!(dialog.duplicate_data);
+        }
+        assert!(state.toggle_ddl_duplicate_data());
+        assert!(state.update_ddl_name("orders".into()));
+        assert!(
+            state.submit_ddl().is_none(),
+            "rename to same table rejected"
+        );
+        assert!(state.update_ddl_name("orders_2".into()));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request,
+            DdlRequest::CloneTable {
+                database: "shop".into(),
+                table: "orders".into(),
+                new_name: "orders_2".into(),
+                duplicate_data: false,
+            }
+        );
+        state.apply_ddl_result(plan.request_id, Ok(0));
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::TruncateTable {
+            database: "shop".into(),
+            table: "orders".into(),
+        }));
+        assert!(state.toggle_ddl_disable_fk());
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request,
+            DdlRequest::TruncateTable {
+                database: "shop".into(),
+                table: "orders".into(),
+                disable_fk: true,
+            }
+        );
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Ok(0)),
+            DdlApply::Succeeded(DdlSuccess {
+                message: "Table 'orders' truncated.".into(),
+                close_pool_database: None,
+                reload_tables: true,
+            })
+        );
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::DropTable {
+            database: "shop".into(),
+            table: "orders".into(),
+        }));
+        assert!(state.toggle_ddl_disable_fk());
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request,
+            DdlRequest::DropTable {
+                database: "shop".into(),
+                table: "orders".into(),
+                disable_fk: true,
+            }
+        );
+        state.apply_ddl_result(plan.request_id, Ok(0));
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::RenameDatabase {
+            old: "shop".into(),
+            tables: vec!["orders".into(), "customers".into()],
+        }));
+        assert_eq!(state.ddl_dialog.as_ref().unwrap().name, "shop");
+        assert!(state.submit_ddl().is_none(), "same name rejected");
+        assert!(state.update_ddl_name("store".into()));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request,
+            DdlRequest::RenameDatabase {
+                old: "shop".into(),
+                new: "store".into(),
+                tables: vec!["orders".into(), "customers".into()],
+            }
+        );
+        let applied = state.apply_ddl_result(plan.request_id, Ok(0));
+        assert_eq!(
+            applied,
+            DdlApply::Succeeded(DdlSuccess {
+                message: "Database renamed from 'shop' to 'store'.".into(),
+                close_pool_database: Some("shop".into()),
+                reload_tables: false,
+            })
+        );
+    }
+
+    #[test]
+    fn ddl_success_closes_affected_tabs_and_failure_keeps_dialog() {
+        let mut state = workspace();
+        state.begin_connect();
+        state.mark_connected("9.7.1".to_string());
+        state.open_table_tab("shop", "orders");
+        state.open_table_tab("shop", "customers");
+        state.open_table_tab("analytics", "events");
+        state.open_query_tab();
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::DropTable {
+            database: "shop".into(),
+            table: "orders".into(),
+        }));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(plan.request.close_pool_database(), None);
+        state.apply_ddl_result(plan.request_id, Ok(0));
+        assert!(state.tabs.iter().all(|tab| tab.id != "table_shop_orders"));
+        assert_eq!(state.tabs.len(), 3);
+
+        assert!(state.open_ddl_dialog(DdlDialogKind::DropDatabase {
+            database: "shop".into(),
+        }));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            plan.request.close_pool_database(),
+            Some("shop"),
+            "dropping a database closes its cached pool"
+        );
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Ok(0)),
+            DdlApply::Succeeded(DdlSuccess {
+                message: "Database 'shop' dropped.".into(),
+                close_pool_database: Some("shop".into()),
+                reload_tables: false,
+            })
+        );
+        assert!(state.tabs.iter().all(|tab| tab.database() != "shop"));
+        assert_eq!(state.tabs.len(), 2);
+    }
+
+    #[test]
+    fn ddl_failure_and_connection_loss_recover_without_closing_tabs() {
+        let mut state = workspace();
+        state.begin_connect();
+        state.mark_connected("9.7.1".to_string());
+        state.open_table_tab("shop", "orders");
+        assert!(state.open_ddl_dialog(DdlDialogKind::DropTable {
+            database: "shop".into(),
+            table: "orders".into(),
+        }));
+        let plan = state.submit_ddl().unwrap();
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Err("fk constraint".into())),
+            DdlApply::Failed
+        );
+        assert!(state.ddl_dialog.is_some());
+        assert_eq!(state.tabs.len(), 1);
+        assert_eq!(
+            state.ddl_dialog.as_ref().unwrap().error.as_deref(),
+            Some("fk constraint")
+        );
+
+        let plan = state.submit_ddl().unwrap();
+        state.on_connection_lost();
+        assert!(!state.ddl_busy());
+        assert!(state.ddl_dialog.as_ref().unwrap().error.is_some());
+        assert_eq!(
+            state.apply_ddl_result(plan.request_id, Ok(0)),
+            DdlApply::Stale
+        );
+        assert!(state.close_ddl_dialog());
     }
 
     #[test]

@@ -14,8 +14,11 @@ use crate::state::connections::{
     self, ConnectionForm, ConnectionTest, ConnectionsModal, ConnectionsState, FormField,
     InitialLoad,
 };
-use crate::state::table::{self as table_state, InspectorQueryKind, TableMessage, FILTER_DEBOUNCE};
-use crate::state::workspace::{self, WorkspaceState, WorkspaceStatus};
+use crate::state::table::{
+    self as table_state, InlineEditCommit, InspectorQueryKind, MutationApply, MutationKind,
+    TableMessage, FILTER_DEBOUNCE,
+};
+use crate::state::workspace::{self, DdlApply, DdlDialogKind, WorkspaceState, WorkspaceStatus};
 use crate::theme;
 use crate::ui;
 
@@ -146,6 +149,32 @@ pub enum Message {
         result: Result<Option<String>, String>,
     },
     TableCopyShortcut,
+    TableEditShortcut,
+    TableTabShortcut {
+        backwards: bool,
+    },
+    TableMutationFinished {
+        session_id: u64,
+        epoch: u64,
+        tab_id: String,
+        request_id: u64,
+        kind: MutationKind,
+        result: Result<u64, String>,
+    },
+
+    // Workspace DDL dialogs
+    OpenDdlDialog(DdlDialogKind),
+    DdlNameChanged(String),
+    DdlToggleDuplicateData,
+    DdlToggleDisableFk,
+    DdlSubmit,
+    DdlClose,
+    DdlFinished {
+        session_id: u64,
+        epoch: u64,
+        request_id: u64,
+        result: Result<u64, String>,
+    },
 
     // Toast / keyboard
     DismissToast(u64),
@@ -465,6 +494,100 @@ impl GridApp {
         )
     }
 
+    fn start_table_mutation(
+        &mut self,
+        tab_id: &str,
+        plan: table_state::MutationPlan,
+    ) -> Task<Message> {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let epoch = workspace.connection_epoch;
+        let profile = workspace.profile.clone();
+        let connected = matches!(workspace.status, WorkspaceStatus::Connected(_));
+        if !connected {
+            self.with_table(tab_id, |table| {
+                table.apply_mutation_result(
+                    plan.request_id,
+                    plan.kind,
+                    Err("Connection lost. Reconnect before editing data.".to_string()),
+                );
+            });
+            return Task::none();
+        }
+        let pool = self.pool.clone();
+        let secrets = self.secrets.clone();
+        let result_tab_id = tab_id.to_string();
+        let kind = plan.kind;
+        let request_id = plan.request_id;
+        Task::perform(
+            table_state::run_mutation(pool, secrets, profile, plan.payload),
+            move |result| Message::TableMutationFinished {
+                session_id,
+                epoch,
+                tab_id: result_tab_id.clone(),
+                request_id,
+                kind,
+                result,
+            },
+        )
+    }
+
+    fn start_ddl_task(&mut self, request_id: u64, request: workspace::DdlRequest) -> Task<Message> {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let epoch = workspace.connection_epoch;
+        let profile = workspace.profile.clone();
+        Task::perform(
+            workspace::run_ddl(self.pool.clone(), self.secrets.clone(), profile, request),
+            move |result| Message::DdlFinished {
+                session_id,
+                epoch,
+                request_id,
+                result,
+            },
+        )
+    }
+
+    fn close_database_pool(&self, database: String) -> Task<Message> {
+        let Some(profile) = self
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.profile.clone())
+        else {
+            return Task::none();
+        };
+        let pool = self.pool.clone();
+        Task::perform(
+            async move {
+                pool.close(&profile, Some(&database)).await;
+            },
+            |_| Message::Noop,
+        )
+    }
+
+    fn focus_inline_edit(&self, tab_id: &str) -> Task<Message> {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let target = workspace
+            .tabs
+            .iter()
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.table.as_ref())
+            .and_then(|table| table.inline_edit.as_ref())
+            .map(|edit| (edit.row, edit.col));
+        match target {
+            Some((row, col)) => {
+                operation::focus::<Message>(table_state::inline_edit_input_id(row, col))
+            }
+            None => Task::none(),
+        }
+    }
+
     fn copy_payload(&mut self, payload: Option<(String, String)>) -> Task<Message> {
         let Some((text, message)) = payload else {
             return Task::none();
@@ -631,8 +754,14 @@ impl GridApp {
                 Task::none()
             }
             TableMessage::SelectCell { row, col } => {
-                self.with_table(tab_id, |table| table.select_cell(row, col));
-                Task::none()
+                let click = self
+                    .with_table(tab_id, |table| table.select_or_edit_cell(row, col))
+                    .unwrap_or(table_state::CellClick::Ignored);
+                if click == table_state::CellClick::EditStarted {
+                    self.focus_inline_edit(tab_id)
+                } else {
+                    Task::none()
+                }
             }
             TableMessage::CopyAll => {
                 let payload = self
@@ -648,7 +777,7 @@ impl GridApp {
             }
             TableMessage::OpenInspector => {
                 let request_id = self.with_table(tab_id, |table| table.open_inspector());
-                if request_id.is_some() {
+                if request_id.is_some_and(|id| id != 0) {
                     self.start_inspector_loads(tab_id)
                 } else {
                     Task::none()
@@ -684,6 +813,74 @@ impl GridApp {
             }
             TableMessage::CloseExport => {
                 self.with_table(tab_id, |table| table.close_export());
+                Task::none()
+            }
+            TableMessage::OpenAddRow => {
+                let opened = self
+                    .with_table(tab_id, |table| table.open_add_row())
+                    .unwrap_or(false);
+                if opened {
+                    operation::focus::<Message>(table_state::add_row_field_id(0))
+                } else {
+                    Task::none()
+                }
+            }
+            TableMessage::AddRowFieldChanged { index, value } => {
+                self.with_table(tab_id, |table| {
+                    table.update_add_row_field(index, value);
+                });
+                Task::none()
+            }
+            TableMessage::AddRowSubmit => {
+                let plan = self
+                    .with_table(tab_id, |table| table.submit_add_row())
+                    .flatten();
+                match plan {
+                    Some(plan) => self.start_table_mutation(tab_id, plan),
+                    None => Task::none(),
+                }
+            }
+            TableMessage::CloseAddRow => {
+                self.with_table(tab_id, |table| table.close_add_row());
+                Task::none()
+            }
+            TableMessage::OpenDeleteConfirm => {
+                self.with_table(tab_id, |table| table.open_delete_confirm());
+                Task::none()
+            }
+            TableMessage::DeleteConfirm => {
+                let plan = self
+                    .with_table(tab_id, |table| table.submit_delete())
+                    .flatten();
+                match plan {
+                    Some(plan) => self.start_table_mutation(tab_id, plan),
+                    None => Task::none(),
+                }
+            }
+            TableMessage::CloseDeleteConfirm => {
+                self.with_table(tab_id, |table| table.close_delete_confirm());
+                Task::none()
+            }
+            TableMessage::InlineEditInput(value) => {
+                self.with_table(tab_id, |table| table.update_inline_edit_input(value));
+                Task::none()
+            }
+            TableMessage::InlineEditToggleNull => {
+                self.with_table(tab_id, |table| table.toggle_inline_edit_null());
+                Task::none()
+            }
+            TableMessage::InlineEditSubmit => {
+                let commit = self
+                    .with_table(tab_id, |table| table.submit_inline_edit())
+                    .unwrap_or(InlineEditCommit::Ignored);
+                match commit {
+                    InlineEditCommit::Started(plan) => self.start_table_mutation(tab_id, plan),
+                    InlineEditCommit::Closed => Task::none(),
+                    InlineEditCommit::Invalid | InlineEditCommit::Ignored => Task::none(),
+                }
+            }
+            TableMessage::CancelInlineEdit => {
+                self.with_table(tab_id, |table| table.cancel_inline_edit());
                 Task::none()
             }
         }
@@ -1238,7 +1435,7 @@ impl GridApp {
                 };
                 let payload = self
                     .with_table(&tab_id, |table| {
-                        if table.inspector.is_some() || table.export.is_some() {
+                        if !table.can_copy_shortcut() {
                             None
                         } else {
                             table.copy_shortcut_payload()
@@ -1266,10 +1463,17 @@ impl GridApp {
                 let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
                     return Task::none();
                 };
+                let mut focus_edit = false;
                 if let Some(table) = tab.table.as_mut() {
-                    table.apply_page_result(request_id, result);
+                    if table.apply_page_result(request_id, result) {
+                        focus_edit = table.inline_edit.is_some();
+                    }
                 }
-                Task::none()
+                if focus_edit {
+                    self.focus_inline_edit(&tab_id)
+                } else {
+                    Task::none()
+                }
             }
             Message::TableFilterDebounce {
                 session_id,
@@ -1336,6 +1540,182 @@ impl GridApp {
                 Task::none()
             }
 
+            Message::TableEditShortcut => {
+                if self.screen != Screen::Workspace
+                    || self
+                        .workspace
+                        .as_ref()
+                        .is_none_or(|workspace| workspace.ddl_dialog.is_some())
+                {
+                    return Task::none();
+                }
+                let Some(tab_id) = self.active_table_tab_id() else {
+                    return Task::none();
+                };
+                let started = self
+                    .with_table(&tab_id, |table| {
+                        if table.has_any_overlay() || table.loading {
+                            false
+                        } else {
+                            table.edit_selected_cell()
+                        }
+                    })
+                    .unwrap_or(false);
+                if started {
+                    self.focus_inline_edit(&tab_id)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::TableTabShortcut { backwards } => {
+                if self.screen != Screen::Workspace
+                    || self
+                        .workspace
+                        .as_ref()
+                        .is_none_or(|workspace| workspace.ddl_dialog.is_some())
+                {
+                    return Task::none();
+                }
+                let Some(tab_id) = self.active_table_tab_id() else {
+                    return Task::none();
+                };
+                let commit = self
+                    .with_table(&tab_id, |table| {
+                        if table.has_modal() || table.loading {
+                            InlineEditCommit::Ignored
+                        } else {
+                            table.tab_inline_edit(backwards)
+                        }
+                    })
+                    .unwrap_or(InlineEditCommit::Ignored);
+                match commit {
+                    InlineEditCommit::Started(plan) => self.start_table_mutation(&tab_id, plan),
+                    InlineEditCommit::Closed => self.focus_inline_edit(&tab_id),
+                    InlineEditCommit::Invalid | InlineEditCommit::Ignored => Task::none(),
+                }
+            }
+            Message::TableMutationFinished {
+                session_id,
+                epoch,
+                tab_id,
+                request_id,
+                kind,
+                result,
+            } => {
+                let apply = {
+                    let Some(workspace) = self.workspace.as_mut() else {
+                        return Task::none();
+                    };
+                    if workspace.session_id != session_id
+                        || workspace.connection_epoch != epoch
+                        || !matches!(workspace.status, WorkspaceStatus::Connected(_))
+                    {
+                        return Task::none();
+                    }
+                    let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                        return Task::none();
+                    };
+                    tab.table
+                        .as_mut()
+                        .map(|table| table.apply_mutation_result(request_id, kind, result))
+                };
+                match apply {
+                    Some(MutationApply::Succeeded { message, refetch }) => {
+                        let toast = self.show_toast(true, message);
+                        if refetch {
+                            let reload = self.start_table_page_load(&tab_id);
+                            Task::batch(vec![toast, reload])
+                        } else {
+                            toast
+                        }
+                    }
+                    Some(MutationApply::Failed) | Some(MutationApply::Stale) | None => Task::none(),
+                }
+            }
+
+            Message::OpenDdlDialog(kind) => {
+                let opened = self
+                    .workspace
+                    .as_mut()
+                    .is_some_and(|workspace| workspace.open_ddl_dialog(kind));
+                if opened {
+                    operation::focus::<Message>(ui::workspace::DDL_NAME_ID)
+                } else {
+                    Task::none()
+                }
+            }
+            Message::DdlNameChanged(value) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.update_ddl_name(value);
+                }
+                Task::none()
+            }
+            Message::DdlToggleDuplicateData => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.toggle_ddl_duplicate_data();
+                }
+                Task::none()
+            }
+            Message::DdlToggleDisableFk => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.toggle_ddl_disable_fk();
+                }
+                Task::none()
+            }
+            Message::DdlSubmit => {
+                let plan = self
+                    .workspace
+                    .as_mut()
+                    .and_then(|workspace| workspace.submit_ddl());
+                match plan {
+                    Some(plan) => self.start_ddl_task(plan.request_id, plan.request),
+                    None => Task::none(),
+                }
+            }
+            Message::DdlClose => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.close_ddl_dialog();
+                }
+                Task::none()
+            }
+            Message::DdlFinished {
+                session_id,
+                epoch,
+                request_id,
+                result,
+            } => {
+                let apply = {
+                    let Some(workspace) = self.workspace.as_mut() else {
+                        return Task::none();
+                    };
+                    if workspace.session_id != session_id
+                        || workspace.connection_epoch != epoch
+                        || !matches!(workspace.status, WorkspaceStatus::Connected(_))
+                    {
+                        return Task::none();
+                    }
+                    workspace.apply_ddl_result(request_id, result)
+                };
+                match apply {
+                    DdlApply::Succeeded(success) => {
+                        let toast = self.show_toast(true, success.message);
+                        let schema = self.start_schema_load();
+                        let mut tasks = vec![toast, schema];
+                        if let Some(database) = success.close_pool_database {
+                            tasks.push(self.close_database_pool(database));
+                        }
+                        if success.reload_tables {
+                            tasks.push(self.start_open_table_loads());
+                        } else {
+                            let ensure = self.ensure_active_table_loaded();
+                            tasks.push(ensure);
+                        }
+                        Task::batch(tasks)
+                    }
+                    DdlApply::Failed | DdlApply::Stale => Task::none(),
+                }
+            }
+
             Message::DismissToast(id) => {
                 if self.toast.as_ref().is_some_and(|toast| toast.id == id) {
                     self.toast = None;
@@ -1350,6 +1730,9 @@ impl GridApp {
                     return self.update(Message::ModalDismiss);
                 }
                 if let Some(workspace) = self.workspace.as_mut() {
+                    if workspace.ddl_dialog.is_some() && workspace.close_ddl_dialog() {
+                        return Task::none();
+                    }
                     if let Some(tab) = workspace.active_tab_mut() {
                         if let Some(table) = tab.table.as_mut() {
                             if table.dismiss_modal() {
@@ -1446,6 +1829,24 @@ fn app_event(
                 return Some(Message::Escape);
             }
             if status == event::Status::Ignored {
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Enter)
+                ) {
+                    return Some(Message::TableEditShortcut);
+                }
+                if matches!(
+                    key.as_ref(),
+                    keyboard::Key::Named(keyboard::key::Named::Tab)
+                ) && !modifiers.command()
+                    && !modifiers.control()
+                    && !modifiers.logo()
+                    && !modifiers.alt()
+                {
+                    return Some(Message::TableTabShortcut {
+                        backwards: modifiers.shift(),
+                    });
+                }
                 shortcut_message(&key, modifiers)
             } else {
                 None

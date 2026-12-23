@@ -14,8 +14,10 @@ use iced_table::table;
 
 use crate::app::Message;
 use crate::state::table::{
-    CellPosition, ExportState, ExportStatus, GridColumn, GridColumnKind, InspectorQueryState,
-    InspectorState, InspectorTab, TableMessage, TableTabState, MIN_COLUMN_WIDTH,
+    add_row_field_id, inline_edit_input_id, AddRowState, CellPosition, DeleteConfirmState,
+    ExportState, ExportStatus, GridColumn, GridColumnKind, InlineEditSnapshot, InlineEditState,
+    InspectorQueryState, InspectorState, InspectorTab, TableMessage, TableTabState,
+    MIN_COLUMN_WIDTH,
 };
 use crate::theme;
 
@@ -147,6 +149,15 @@ impl<'a> table::Column<'a, Message, Theme, iced::Renderer> for GridColumn {
                     return text("").into();
                 };
 
+                if let Some(editing) = self
+                    .selection
+                    .editing
+                    .as_ref()
+                    .filter(|edit| edit.row == row_index && edit.col == data_index)
+                {
+                    return inline_editor_cell(editing, row_index, data_index, self.width);
+                }
+
                 let row_selected = self.selection.rows.get(row_index).copied().unwrap_or(false);
                 let cell_selected = self.selection.cell
                     == Some(CellPosition {
@@ -244,6 +255,51 @@ impl<'a> table::Column<'a, Message, Theme, iced::Renderer> for GridColumn {
     fn resize_offset(&self) -> Option<f32> {
         self.resize_offset
     }
+}
+
+fn inline_editor_cell<'a>(
+    editing: &InlineEditSnapshot,
+    row: usize,
+    col: usize,
+    width: f32,
+) -> Element<'a, Message> {
+    let input_height = 22.0;
+    let _ = width;
+    let input = text_input(
+        if editing.set_null { "NULL" } else { "" },
+        editing.input.as_str(),
+    )
+    .id(inline_edit_input_id(row, col))
+    .on_input(|value| Message::Table(TableMessage::InlineEditInput(value)))
+    .on_submit(Message::Table(TableMessage::InlineEditSubmit))
+    .style(theme::input_style)
+    .font(theme::MONO)
+    .size(10.5)
+    .padding([3, 5])
+    .width(Fill);
+
+    let null_label = if editing.set_null { "VALUE" } else { "NULL" };
+    let null_button = button(text(null_label).font(theme::MONO_MEDIUM).size(7.5).color(
+        if editing.set_null {
+            theme::MUJI_RED
+        } else {
+            theme::WOOD_ASH
+        },
+    ))
+    .on_press_maybe((!editing.saving).then_some(Message::Table(TableMessage::InlineEditToggleNull)))
+    .style(theme::ghost_button)
+    .padding([2, 4]);
+
+    container(
+        row![input, null_button]
+            .spacing(2)
+            .align_y(Alignment::Center)
+            .height(Length::Fixed(input_height)),
+    )
+    .width(Fill)
+    .padding([2, 3])
+    .style(theme::table_cell_selected)
+    .into()
 }
 
 fn max_chars_for_width(width: f32) -> usize {
@@ -357,11 +413,24 @@ fn toolbar(table: &TableTabState) -> Element<'_, Message> {
     let export_enabled = has_filters;
     let copy_all_enabled = table.result.is_some();
     let copy_selection_enabled = table.has_selection();
+    let add_row_enabled = table.can_add_row();
+    let delete_enabled = table.can_delete_selected();
 
     container(
         row![
             container(left).width(Fill).clip(true),
             filter_button,
+            toolbar_button(
+                "+ ADD ROW",
+                add_row_enabled,
+                false,
+                Message::Table(TableMessage::OpenAddRow),
+            ),
+            toolbar_danger_button(
+                "DELETE",
+                delete_enabled,
+                Message::Table(TableMessage::OpenDeleteConfirm),
+            ),
             toolbar_button(
                 "EXPORT SQL",
                 export_enabled,
@@ -410,6 +479,23 @@ fn toolbar_button(
         theme::MUJI_RED
     } else {
         theme::SUMI_INK
+    };
+    button(text(label).font(theme::MONO_MEDIUM).size(9.0).color(color))
+        .on_press_maybe(enabled.then_some(message))
+        .style(theme::outline_button)
+        .padding([6, 10])
+        .into()
+}
+
+fn toolbar_danger_button(
+    label: &'static str,
+    enabled: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let color = if enabled {
+        theme::TERRACOTTA
+    } else {
+        theme::HINT
     };
     button(text(label).font(theme::MONO_MEDIUM).size(9.0).color(color))
         .on_press_maybe(enabled.then_some(message))
@@ -641,6 +727,10 @@ fn grid_section(table: &TableTabState) -> Element<'_, Message> {
         );
     }
 
+    if let Some(edit) = table.inline_edit.as_ref() {
+        section = section.push(inline_edit_strip(table, edit));
+    }
+
     let data_table = table::table(
         table.header_id.clone(),
         table.body_id.clone(),
@@ -656,6 +746,99 @@ fn grid_section(table: &TableTabState) -> Element<'_, Message> {
     section
         .push(container(data_table).width(Fill).height(Fill))
         .into()
+}
+
+fn inline_edit_strip<'a>(
+    table: &'a TableTabState,
+    edit: &'a InlineEditState,
+) -> Element<'a, Message> {
+    let row_label = format!("{} · ROW {}", edit.column.to_uppercase(), edit.row + 1);
+    let mut left = column![row![
+        text("EDITING")
+            .font(theme::MONO_BOLD)
+            .size(9.0)
+            .color(theme::MUJI_RED),
+        text(row_label)
+            .font(theme::MONO_MEDIUM)
+            .size(9.0)
+            .color(theme::SUMI_INK),
+        text(format!("({})", edit.type_name))
+            .font(theme::MONO)
+            .size(9.0)
+            .color(theme::WOOD_ASH),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center),]
+    .spacing(4);
+    if let Some(error) = edit.error.as_deref() {
+        left = left.push(
+            text(error)
+                .font(theme::MONO)
+                .size(10.0)
+                .color(theme::TERRACOTTA),
+        );
+    } else {
+        left = left.push(
+            text(
+                "Type a value, then press Enter to save or Esc to cancel. Use NULL for a SQL NULL.",
+            )
+            .font(theme::SANS)
+            .size(11.0)
+            .color(theme::WOOD_ASH),
+        );
+    }
+
+    let saving = edit.saving;
+    let null_label = if edit.set_null {
+        "SET VALUE"
+    } else {
+        "SET NULL"
+    };
+    let null_button = button(text(null_label).font(theme::MONO_MEDIUM).size(8.5).color(
+        if edit.set_null {
+            theme::MUJI_RED
+        } else {
+            theme::SUMI_INK
+        },
+    ))
+    .on_press_maybe((!saving).then_some(Message::Table(TableMessage::InlineEditToggleNull)))
+    .style(theme::outline_button)
+    .padding([6, 10]);
+
+    let cancel = button(
+        text("CANCEL")
+            .font(theme::MONO_MEDIUM)
+            .size(8.5)
+            .color(if saving { theme::HINT } else { theme::WOOD_ASH }),
+    )
+    .on_press_maybe((!saving).then_some(Message::Table(TableMessage::CancelInlineEdit)))
+    .style(theme::ghost_button)
+    .padding([6, 10]);
+
+    let save = button(
+        text(if saving { "SAVING…" } else { "SAVE" })
+            .font(theme::MONO_MEDIUM)
+            .size(8.5)
+            .color(if saving {
+                theme::WOOD_ASH
+            } else {
+                theme::WHITE
+            }),
+    )
+    .on_press_maybe((!saving).then_some(Message::Table(TableMessage::InlineEditSubmit)))
+    .style(theme::primary_button)
+    .padding([6, 12]);
+
+    let _ = table;
+    container(
+        row![container(left).width(Fill), null_button, cancel, save,]
+            .spacing(8)
+            .align_y(Alignment::Center),
+    )
+    .padding([8, 16])
+    .width(Fill)
+    .style(theme::offline_banner)
+    .into()
 }
 
 fn footer(table: &TableTabState) -> Element<'_, Message> {
@@ -743,6 +926,12 @@ fn footer(table: &TableTabState) -> Element<'_, Message> {
 // ---------------------------------------------------------------------------
 
 pub fn modal_layer(table: &TableTabState) -> Option<Element<'_, Message>> {
+    if let Some(add_row) = table.add_row.as_ref() {
+        return Some(add_row_modal(table, add_row));
+    }
+    if let Some(delete) = table.delete_confirm.as_ref() {
+        return Some(delete_confirm_modal(table, delete));
+    }
     if let Some(inspector) = table.inspector.as_ref() {
         return Some(inspector_modal(table, inspector));
     }
@@ -750,6 +939,189 @@ pub fn modal_layer(table: &TableTabState) -> Option<Element<'_, Message>> {
         return Some(export_modal(table, export));
     }
     None
+}
+
+fn add_row_modal<'a>(table: &'a TableTabState, add_row: &'a AddRowState) -> Element<'a, Message> {
+    let saving = add_row.saving;
+    let mut fields = column![].spacing(8).width(Fill);
+    for (index, field) in add_row.fields.iter().enumerate() {
+        let input = text_input("default (empty omits column)", field.value.as_str())
+            .id(add_row_field_id(index))
+            .on_input(move |value| {
+                Message::Table(TableMessage::AddRowFieldChanged { index, value })
+            })
+            .on_submit(Message::Table(TableMessage::AddRowSubmit))
+            .style(theme::input_style)
+            .font(theme::SANS)
+            .size(12.0)
+            .padding([6, 8])
+            .width(Fill);
+        fields = fields.push(
+            row![
+                column![
+                    text(field.column.as_str())
+                        .font(theme::MONO_MEDIUM)
+                        .size(9.5)
+                        .color(theme::SUMI_INK),
+                    text(field.type_name.as_str())
+                        .font(theme::MONO)
+                        .size(8.5)
+                        .color(theme::WOOD_ASH),
+                ]
+                .spacing(2)
+                .width(Length::Fixed(170.0)),
+                input,
+            ]
+            .spacing(10)
+            .align_y(Alignment::Center)
+            .width(Fill),
+        );
+    }
+
+    let fields_element: Element<'a, Message> = scrollable(fields)
+        .direction(Direction::Vertical(
+            Scrollbar::new().width(6).scroller_width(4),
+        ))
+        .height(Length::Fixed(360.0))
+        .into();
+
+    let mut content = column![
+        text(format!("ADD ROW · {}", table.table.to_uppercase()))
+            .font(theme::MONO_BOLD)
+            .size(11.0)
+            .color(theme::SUMI_INK),
+        text(format!(
+            "{}.{} — empty fields are omitted so MySQL applies column defaults.",
+            table.database, table.table
+        ))
+        .font(theme::MONO)
+        .size(9.5)
+        .color(theme::WOOD_ASH),
+        fields_element,
+    ]
+    .spacing(12)
+    .width(Fill);
+
+    if let Some(error) = add_row.error.as_deref() {
+        content = content.push(error_banner(error));
+    }
+
+    content = content.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(
+                text("CANCEL")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.5)
+                    .color(if saving { theme::HINT } else { theme::WOOD_ASH }),
+            )
+            .on_press_maybe((!saving).then_some(Message::Table(TableMessage::CloseAddRow)))
+            .style(theme::ghost_button)
+            .padding([8, 14]),
+            button(
+                text(if saving { "INSERTING…" } else { "INSERT" })
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.5)
+                    .color(if saving {
+                        theme::WOOD_ASH
+                    } else {
+                        theme::WHITE
+                    }),
+            )
+            .on_press_maybe((!saving).then_some(Message::Table(TableMessage::AddRowSubmit)))
+            .style(theme::primary_button)
+            .padding([8, 14]),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    modal_card(content.into(), 680.0)
+}
+
+fn delete_confirm_modal<'a>(
+    table: &'a TableTabState,
+    delete: &'a DeleteConfirmState,
+) -> Element<'a, Message> {
+    let saving = delete.saving;
+    let count = delete.count();
+    let mut content = column![
+        text("DELETE SELECTED ROWS")
+            .font(theme::MONO_BOLD)
+            .size(11.0)
+            .color(theme::TERRACOTTA),
+        text(format!(
+            "Delete {count} row{} from {}.{}? This cannot be undone.",
+            if count == 1 { "" } else { "s" },
+            table.database,
+            table.table
+        ))
+        .font(theme::SANS)
+        .size(12.5)
+        .color(theme::SUMI_INK)
+        .width(Fill),
+        text("Rows are matched on every column with NULL-safe equality.")
+            .font(theme::MONO)
+            .size(9.5)
+            .color(theme::WOOD_ASH),
+    ]
+    .spacing(10)
+    .width(Fill);
+
+    if let Some(error) = delete.error.as_deref() {
+        content = content.push(error_banner(error));
+    }
+
+    content = content.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(
+                text("CANCEL")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.5)
+                    .color(if saving { theme::HINT } else { theme::WOOD_ASH }),
+            )
+            .on_press_maybe((!saving).then_some(Message::Table(TableMessage::CloseDeleteConfirm)))
+            .style(theme::ghost_button)
+            .padding([8, 14]),
+            button(
+                text(if saving { "DELETING…" } else { "DELETE" })
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.5)
+                    .color(if saving {
+                        theme::WOOD_ASH
+                    } else {
+                        theme::WHITE
+                    }),
+            )
+            .on_press_maybe((!saving).then_some(Message::Table(TableMessage::DeleteConfirm)))
+            .style(theme::danger_button)
+            .padding([8, 14]),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    modal_card(content.into(), 520.0)
+}
+
+fn error_banner(error: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text("●").size(8.0).color(theme::TERRACOTTA),
+            text(error)
+                .font(theme::MONO)
+                .size(10.5)
+                .color(theme::TERRACOTTA)
+                .width(Fill),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    )
+    .padding([8, 10])
+    .width(Fill)
+    .style(theme::error_card)
+    .into()
 }
 
 fn inspector_modal<'a>(
@@ -1219,5 +1591,27 @@ mod tests {
             Ok(Some("/tmp/shop_orders_filter.sql".into()))
         ));
         assert!(modal_layer(&state).is_some());
+        state.close_export();
+
+        state.toggle_row(0);
+        assert!(state.open_delete_confirm());
+        assert!(modal_layer(&state).is_some());
+        let _ = view(&state);
+        assert!(state.close_delete_confirm());
+
+        assert!(state.open_add_row());
+        assert!(modal_layer(&state).is_some());
+        let _ = view(&state);
+        assert!(state.update_add_row_field(1, "O'Hara".into()));
+        assert!(state.close_add_row());
+
+        state.clear_selection();
+        assert!(state.select_cell(0, 1));
+        assert!(state.edit_selected_cell());
+        assert!(modal_layer(&state).is_none(), "inline edit is in-grid");
+        let _ = view(&state);
+        assert!(state.update_inline_edit_input("O'Hara".into()));
+        assert!(state.cancel_inline_edit());
+        let _ = view(&state);
     }
 }

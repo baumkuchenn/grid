@@ -7,6 +7,9 @@ pub enum CoreError {
     #[error("invalid connection profile: {0}")]
     InvalidProfile(String),
 
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
     #[error("decode error: {0}")]
     Decode(String),
 

@@ -3,15 +3,20 @@
 //! phases; their tabs show a placeholder here.
 
 use iced::widget::scrollable::{Direction, Scrollbar};
-use iced::widget::{button, column, container, row, scrollable, stack, text, text_input, Space};
+use iced::widget::{
+    button, column, container, opaque, row, scrollable, stack, text, text_input, tooltip, Space,
+};
 use iced::{Alignment, Element, Fill, Length, Padding};
 
 use crate::app::Message;
-use crate::state::workspace::{TabKind, WorkspaceState, WorkspaceStatus, WorkspaceTab};
+use crate::state::workspace::{
+    DdlDialogKind, DdlDialogState, TabKind, WorkspaceState, WorkspaceStatus, WorkspaceTab,
+};
 use crate::theme;
 use crate::ui::table as table_ui;
 
 pub const SCHEMA_SEARCH_ID: &str = "workspace-schema-search";
+pub const DDL_NAME_ID: &str = "workspace-ddl-name";
 
 const SIDEBAR_WIDTH: f32 = 280.0;
 const HEADER_HEIGHT: f32 = 52.0;
@@ -31,11 +36,17 @@ pub fn view(state: &WorkspaceState) -> Element<'_, Message> {
     .style(theme::app_background)
     .into();
 
-    match state
-        .active_tab()
-        .and_then(|tab| tab.table_state())
-        .and_then(table_ui::modal_layer)
-    {
+    let modal = state
+        .ddl_dialog
+        .as_ref()
+        .map(|dialog| ddl_modal(state, dialog))
+        .or_else(|| {
+            state
+                .active_tab()
+                .and_then(|tab| tab.table_state())
+                .and_then(table_ui::modal_layer)
+        });
+    match modal {
         Some(modal) => stack![base, modal].width(Fill).height(Fill).into(),
         None => base,
     }
@@ -416,12 +427,27 @@ fn sidebar(state: &WorkspaceState) -> Element<'_, Message> {
     } else {
         theme::HINT
     };
+    let can_ddl = can_refresh && !state.ddl_busy();
+    let new_db_color = if can_ddl {
+        theme::SUMI_INK
+    } else {
+        theme::HINT
+    };
     let databases_header = row![
         text("DATABASES")
             .font(theme::MONO_MEDIUM)
             .size(9.5)
             .color(theme::WOOD_ASH),
         Space::new().width(Length::Fill),
+        button(
+            text("+ NEW")
+                .font(theme::MONO_MEDIUM)
+                .size(8.5)
+                .color(new_db_color)
+        )
+        .on_press_maybe(can_ddl.then_some(Message::OpenDdlDialog(DdlDialogKind::CreateDatabase)))
+        .style(theme::ghost_button)
+        .padding([2, 6]),
         button(
             text(refresh_label)
                 .font(theme::MONO_MEDIUM)
@@ -487,6 +513,9 @@ fn schema_tree<'a>(
 ) -> Element<'a, Message> {
     let mut list = column![].spacing(1).width(Fill);
 
+    let connected = matches!(state.status, WorkspaceStatus::Connected(_));
+    let can_ddl = connected && !state.ddl_busy();
+
     for entry in visible {
         let database = entry.database.name.as_str();
         let expanded = state.schema.is_expanded(database);
@@ -510,13 +539,43 @@ fn schema_tree<'a>(
         )
         .on_press(Message::SchemaToggleDatabase(database.to_string()))
         .style(|theme, status| theme::sidebar_item(theme, status, false))
-        .padding([6, 6])
+        .padding([6, 4])
         .width(Fill);
 
+        let create_table = schema_action(
+            "TBL+",
+            "Create table",
+            can_ddl,
+            Message::OpenDdlDialog(DdlDialogKind::CreateTable {
+                database: database.to_string(),
+            }),
+        );
+        let rename_db = schema_action(
+            "REN",
+            "Rename database",
+            can_ddl,
+            Message::OpenDdlDialog(DdlDialogKind::RenameDatabase {
+                old: database.to_string(),
+                tables: entry.database.tables.clone(),
+            }),
+        );
+        let drop_db = schema_action_danger(
+            "DROP",
+            "Drop database",
+            can_ddl,
+            Message::OpenDdlDialog(DdlDialogKind::DropDatabase {
+                database: database.to_string(),
+            }),
+        );
+
         list = list.push(
-            container(header)
-                .padding(Padding::new(0.0).left(8.0).right(8.0))
-                .width(Fill),
+            container(
+                row![header, create_table, rename_db, drop_db]
+                    .spacing(1)
+                    .align_y(Alignment::Center),
+            )
+            .padding(Padding::new(0.0).left(8.0).right(6.0))
+            .width(Fill),
         );
 
         if !expanded {
@@ -568,14 +627,46 @@ fn schema_tree<'a>(
                 table: (*table).to_string(),
             })
             .style(move |theme, status| theme::sidebar_item(theme, status, selected))
-            .padding([5, 6])
+            .padding([5, 4])
             .width(Fill);
 
+            let clone = schema_action(
+                "COPY",
+                "Clone table",
+                can_ddl,
+                Message::OpenDdlDialog(DdlDialogKind::CloneTable {
+                    database: database.to_string(),
+                    table: (*table).to_string(),
+                }),
+            );
+            let truncate = schema_action_danger(
+                "TRUNC",
+                "Truncate table",
+                can_ddl,
+                Message::OpenDdlDialog(DdlDialogKind::TruncateTable {
+                    database: database.to_string(),
+                    table: (*table).to_string(),
+                }),
+            );
+            let drop = schema_action_danger(
+                "DROP",
+                "Drop table",
+                can_ddl,
+                Message::OpenDdlDialog(DdlDialogKind::DropTable {
+                    database: database.to_string(),
+                    table: (*table).to_string(),
+                }),
+            );
+
             list = list.push(
-                container(table_button)
-                    .padding(Padding::new(0.0).left(26.0).right(8.0))
-                    .width(Fill)
-                    .clip(true),
+                container(
+                    row![table_button, clone, truncate, drop]
+                        .spacing(1)
+                        .align_y(Alignment::Center),
+                )
+                .padding(Padding::new(0.0).left(26.0).right(6.0))
+                .width(Fill)
+                .clip(true),
             );
         }
     }
@@ -584,6 +675,298 @@ fn schema_tree<'a>(
         .width(Fill)
         .padding(Padding::new(0.0).top(2.0).bottom(12.0))
         .into()
+}
+
+fn schema_action(
+    label: &'static str,
+    hint: &'static str,
+    enabled: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let color = if enabled {
+        theme::WOOD_ASH
+    } else {
+        theme::HINT
+    };
+    tooltip(
+        button(text(label).font(theme::MONO_MEDIUM).size(7.5).color(color))
+            .on_press_maybe(enabled.then_some(message))
+            .style(theme::ghost_button)
+            .padding([3, 4]),
+        schema_tooltip(hint.to_string()),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+fn schema_action_danger(
+    label: &'static str,
+    hint: &'static str,
+    enabled: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let color = if enabled {
+        theme::TERRACOTTA
+    } else {
+        theme::HINT
+    };
+    tooltip(
+        button(text(label).font(theme::MONO_MEDIUM).size(7.5).color(color))
+            .on_press_maybe(enabled.then_some(message))
+            .style(theme::ghost_button)
+            .padding([3, 4]),
+        schema_tooltip(hint.to_string()),
+        tooltip::Position::Bottom,
+    )
+    .into()
+}
+
+fn schema_tooltip(value: String) -> Element<'static, Message> {
+    container(text(value).font(theme::MONO).size(10.0).color(theme::WHITE))
+        .padding([5, 8])
+        .max_width(260.0)
+        .style(theme::tooltip_box)
+        .into()
+}
+
+fn ddl_modal<'a>(state: &'a WorkspaceState, dialog: &'a DdlDialogState) -> Element<'a, Message> {
+    let busy = dialog.busy;
+    let (kicker, title, detail): (&str, &str, String) = match &dialog.kind {
+        DdlDialogKind::CreateDatabase => (
+            "CREATE DATABASE",
+            "New Database",
+            "Create a new database on this server.".to_string(),
+        ),
+        DdlDialogKind::RenameDatabase { old, tables } => (
+            "RENAME DATABASE",
+            "Rename Database",
+            format!(
+                "Renames '{old}' by creating the new database, moving {} table{}, and dropping '{old}'.",
+                tables.len(),
+                if tables.len() == 1 { "" } else { "s" }
+            ),
+        ),
+        DdlDialogKind::DropDatabase { database } => (
+            "DROP DATABASE",
+            "Drop Database",
+            format!(
+                "Are you sure you want to drop database '{database}'? All tables and data will be lost. This cannot be undone."
+            ),
+        ),
+        DdlDialogKind::CreateTable { database } => (
+            "CREATE TABLE",
+            "New Table",
+            format!(
+                "Creates a table in '{database}' with a default id INT PRIMARY KEY AUTO_INCREMENT column."
+            ),
+        ),
+        DdlDialogKind::CloneTable { database, table } => (
+            "CLONE TABLE",
+            "Clone Table",
+            format!("Copies '{database}.{table}' into a new table."),
+        ),
+        DdlDialogKind::TruncateTable { database, table } => (
+            "TRUNCATE TABLE",
+            "Truncate Table",
+            format!(
+                "Are you sure you want to truncate '{database}.{table}'? All data will be lost."
+            ),
+        ),
+        DdlDialogKind::DropTable { database, table } => (
+            "DROP TABLE",
+            "Drop Table",
+            format!(
+                "Are you sure you want to drop '{database}.{table}'? This action cannot be undone."
+            ),
+        ),
+    };
+
+    let destructive = dialog.kind.is_destructive();
+    let kicker_color = if destructive {
+        theme::TERRACOTTA
+    } else {
+        theme::WOOD_ASH
+    };
+
+    let mut content = column![
+        text(kicker)
+            .font(theme::MONO_BOLD)
+            .size(11.0)
+            .color(kicker_color),
+        text(title)
+            .font(theme::SANS_SEMIBOLD)
+            .size(16.0)
+            .color(theme::SUMI_INK),
+        text(detail)
+            .font(theme::SANS)
+            .size(12.5)
+            .color(theme::WOOD_ASH)
+            .width(Fill),
+    ]
+    .spacing(8)
+    .width(Fill);
+
+    if dialog.kind.is_form() {
+        let (label, placeholder) = match &dialog.kind {
+            DdlDialogKind::CreateDatabase => ("DATABASE NAME", "database_name"),
+            DdlDialogKind::RenameDatabase { .. } => ("NEW DATABASE NAME", "new_database"),
+            DdlDialogKind::CreateTable { .. } => ("TABLE NAME", "table_name"),
+            DdlDialogKind::CloneTable { .. } => ("NEW TABLE NAME", "table_copy"),
+            _ => ("NAME", "name"),
+        };
+        content = content.push(
+            column![
+                text(label)
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.0)
+                    .color(theme::WOOD_ASH),
+                text_input(placeholder, dialog.name.as_str())
+                    .id(DDL_NAME_ID)
+                    .on_input(Message::DdlNameChanged)
+                    .on_submit_maybe((!busy).then_some(Message::DdlSubmit))
+                    .style(theme::input_style)
+                    .font(theme::SANS)
+                    .size(13.0)
+                    .padding([8, 10])
+                    .width(Fill),
+            ]
+            .spacing(6)
+            .width(Fill),
+        );
+    }
+
+    if matches!(dialog.kind, DdlDialogKind::CloneTable { .. }) {
+        content = content.push(checkbox_row(
+            "Duplicate data",
+            dialog.duplicate_data,
+            busy,
+            Message::DdlToggleDuplicateData,
+        ));
+    }
+
+    if dialog.kind.has_fk_checkbox() {
+        content = content.push(checkbox_row(
+            "Disable Foreign Key Checks",
+            dialog.disable_fk,
+            busy,
+            Message::DdlToggleDisableFk,
+        ));
+    }
+
+    if let Some(error) = dialog.error.as_deref() {
+        content = content.push(
+            container(
+                row![
+                    text("●").size(8.0).color(theme::TERRACOTTA),
+                    text(error)
+                        .font(theme::MONO)
+                        .size(10.5)
+                        .color(theme::TERRACOTTA)
+                        .width(Fill),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 10])
+            .width(Fill)
+            .style(theme::error_card),
+        );
+    }
+
+    let confirm_label = match &dialog.kind {
+        DdlDialogKind::CreateDatabase | DdlDialogKind::CreateTable { .. } => "CREATE",
+        DdlDialogKind::RenameDatabase { .. } => "RENAME",
+        DdlDialogKind::DropDatabase { .. } | DdlDialogKind::DropTable { .. } => "DROP",
+        DdlDialogKind::CloneTable { .. } => "CLONE",
+        DdlDialogKind::TruncateTable { .. } => "TRUNCATE",
+    };
+    let confirm_label = if busy { "WORKING…" } else { confirm_label };
+
+    let confirm_button = button(
+        text(confirm_label)
+            .font(theme::MONO_MEDIUM)
+            .size(9.5)
+            .color(if busy { theme::WOOD_ASH } else { theme::WHITE }),
+    )
+    .on_press_maybe((!busy).then_some(Message::DdlSubmit))
+    .style(if destructive {
+        theme::danger_button
+    } else {
+        theme::primary_button
+    })
+    .padding([8, 14]);
+
+    content = content.push(
+        row![
+            Space::new().width(Length::Fill),
+            button(
+                text("CANCEL")
+                    .font(theme::MONO_MEDIUM)
+                    .size(9.5)
+                    .color(if busy { theme::HINT } else { theme::WOOD_ASH }),
+            )
+            .on_press_maybe((!busy).then_some(Message::DdlClose))
+            .style(theme::ghost_button)
+            .padding([8, 14]),
+            confirm_button,
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+
+    let _ = state;
+    modal_card(content.into(), 560.0)
+}
+
+fn checkbox_row(
+    label: &'static str,
+    checked: bool,
+    disabled: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let mark = if checked { "✓" } else { "" };
+    row![
+        button(
+            container(
+                text(mark)
+                    .font(theme::MONO_BOLD)
+                    .size(10.0)
+                    .color(theme::WHITE),
+            )
+            .width(Length::Fixed(16.0))
+            .height(Length::Fixed(16.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .on_press_maybe((!disabled).then_some(message))
+        .style(theme::checkbox_button(checked))
+        .padding(0),
+        text(label)
+            .font(theme::SANS)
+            .size(12.5)
+            .color(theme::SUMI_INK),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+fn modal_card<'a>(content: Element<'a, Message>, max_width: f32) -> Element<'a, Message> {
+    let card = container(content)
+        .padding(24)
+        .width(Fill)
+        .max_width(max_width)
+        .style(theme::modal_card);
+
+    let backdrop = container(card)
+        .width(Fill)
+        .height(Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(24)
+        .style(theme::modal_backdrop);
+
+    opaque(backdrop)
 }
 
 fn schema_skeleton() -> Element<'static, Message> {
@@ -960,4 +1343,83 @@ fn hline() -> Element<'static, Message> {
         .height(Length::Fixed(0.5))
         .style(theme::hairline_fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::workspace::WorkspaceState;
+    use grid_core::{ConnectionProfile, DatabaseSchema, SchemaOverview};
+
+    fn workspace() -> WorkspaceState {
+        let profile = ConnectionProfile {
+            id: "p1".into(),
+            name: "Local".into(),
+            host: "127.0.0.1".into(),
+            port: 3306,
+            user: "root".into(),
+            database: None,
+        };
+        let mut state = WorkspaceState::new(1, profile);
+        let epoch = state.begin_connect();
+        state.mark_connected("9.7.1".into());
+        assert_eq!(state.connection_epoch, epoch);
+        let request = state.begin_schema_load();
+        state.apply_schema_result(
+            request,
+            Ok(SchemaOverview {
+                databases: vec![DatabaseSchema {
+                    name: "shop".into(),
+                    tables: vec!["orders".into(), "customers".into()],
+                }],
+            }),
+        );
+        state
+    }
+
+    #[test]
+    fn workspace_and_all_ddl_dialogs_construct() {
+        let mut state = workspace();
+        let _ = view(&state);
+        state.open_table_tab("shop", "orders");
+        let _ = view(&state);
+
+        let kinds = vec![
+            DdlDialogKind::CreateDatabase,
+            DdlDialogKind::RenameDatabase {
+                old: "shop".into(),
+                tables: vec!["orders".into(), "customers".into()],
+            },
+            DdlDialogKind::DropDatabase {
+                database: "shop".into(),
+            },
+            DdlDialogKind::CreateTable {
+                database: "shop".into(),
+            },
+            DdlDialogKind::CloneTable {
+                database: "shop".into(),
+                table: "orders".into(),
+            },
+            DdlDialogKind::TruncateTable {
+                database: "shop".into(),
+                table: "orders".into(),
+            },
+            DdlDialogKind::DropTable {
+                database: "shop".into(),
+                table: "orders".into(),
+            },
+        ];
+
+        for kind in kinds {
+            assert!(state.open_ddl_dialog(kind));
+            assert!(state.ddl_dialog.is_some());
+            let _ = view(&state);
+            if let Some(dialog) = state.ddl_dialog.as_mut() {
+                dialog.error = Some("example error".into());
+            }
+            let _ = view(&state);
+            assert!(state.close_ddl_dialog());
+            assert!(state.ddl_dialog.is_none());
+        }
+    }
 }

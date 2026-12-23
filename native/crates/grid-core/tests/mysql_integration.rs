@@ -6,10 +6,13 @@
 //! ```
 
 use grid_core::{
-    describe_table_for_database, execute_action, get_schema_overview, quote_mysql_identifier,
-    run_describe_table, run_query, run_show_indexes, run_table_page, run_table_page_for_database,
-    show_indexes_for_database, test_connection, CellValue, ConnectionProfile, FilterOperator,
-    PageRequest, PoolManager, SortSpec, TableFilter,
+    clone_table_for_database, create_database_for_server, create_table_for_database,
+    delete_rows_for_database, describe_table_for_database, drop_database_for_server,
+    drop_table_for_database, execute_action, get_schema_overview, insert_row_for_database,
+    quote_mysql_identifier, rename_database_for_server, run_describe_table, run_query,
+    run_show_indexes, run_table_page, run_table_page_for_database, show_indexes_for_database,
+    test_connection, truncate_table_for_database, update_cell_for_database, CellUpdate, CellValue,
+    ConnectionProfile, EditValue, FilterOperator, PageRequest, PoolManager, SortSpec, TableFilter,
 };
 
 struct Target {
@@ -327,5 +330,442 @@ async fn connect_schema_page_query_action_roundtrip() {
     for pool in detached {
         pool.close().await;
     }
+    manager.close_all().await;
+}
+
+#[tokio::test]
+#[ignore = "requires GRID_TEST_MYSQL_URL pointing at a disposable MySQL 8 database"]
+async fn mutation_and_ddl_roundtrip() {
+    let target = target_from_env().expect("set GRID_TEST_MYSQL_URL to run integration tests");
+    let pid = std::process::id();
+    let profile = ConnectionProfile {
+        id: format!("phase5-integration-{pid}"),
+        name: "Phase 5 integration".to_string(),
+        host: target.host,
+        port: target.port,
+        user: target.user,
+        database: Some(target.database.clone()),
+    };
+    let manager = PoolManager::new();
+    let password = target.password.as_deref();
+    let server_pool = manager
+        .pool(&profile, password, None)
+        .await
+        .expect("connect failed");
+
+    let old_db = format!("_grid_phase5_old_{pid}");
+    let new_db = format!("_grid_phase5_new_{pid}");
+    for db in [&old_db, &new_db] {
+        execute_action(
+            &server_pool,
+            &format!("DROP DATABASE IF EXISTS {}", quote_mysql_identifier(db)),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    create_database_for_server(&manager, &profile, password, &old_db)
+        .await
+        .unwrap();
+    create_table_for_database(&manager, &profile, password, &old_db, "created_default")
+        .await
+        .unwrap();
+    let db_pool = manager
+        .pool(&profile, password, Some(&old_db))
+        .await
+        .expect("database pool");
+    let described =
+        describe_table_for_database(&manager, &profile, password, &old_db, "created_default")
+            .await
+            .unwrap();
+    let field_index = described
+        .columns
+        .iter()
+        .position(|column| column.name == "Field")
+        .expect("DESCRIBE must include Field");
+    assert_eq!(described.rows.len(), 1);
+    assert_eq!(described.rows[0][field_index].display(), "id");
+
+    execute_action(
+        &db_pool,
+        "CREATE TABLE items (
+            id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+            name VARCHAR(80) NOT NULL,
+            note TEXT NULL,
+            amount DECIMAL(10,2) NULL
+        )",
+        false,
+    )
+    .await
+    .unwrap();
+    execute_action(
+        &db_pool,
+        "CREATE TABLE parent (
+            id INT PRIMARY KEY,
+            label VARCHAR(20) NOT NULL
+        )",
+        false,
+    )
+    .await
+    .unwrap();
+    execute_action(
+        &db_pool,
+        "CREATE TABLE child (
+            id INT PRIMARY KEY,
+            parent_id INT NOT NULL,
+            CONSTRAINT fk_child_parent FOREIGN KEY (parent_id) REFERENCES parent(id)
+        )",
+        false,
+    )
+    .await
+    .unwrap();
+    execute_action(&db_pool, "INSERT INTO parent VALUES (1, 'p')", false)
+        .await
+        .unwrap();
+    execute_action(&db_pool, "INSERT INTO child VALUES (1, 1)", false)
+        .await
+        .unwrap();
+
+    // Insert: empty inputs are omitted (auto-increment id, NULL amount) and
+    // quotes/backslashes are escaped.
+    let inserted = insert_row_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        "items",
+        &[
+            ("id".into(), String::new()),
+            ("name".into(), "Ada".into()),
+            ("note".into(), "O'Brien\\path".into()),
+            ("amount".into(), String::new()),
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(inserted, 1);
+    assert_eq!(
+        insert_row_for_database(
+            &manager,
+            &profile,
+            password,
+            &old_db,
+            "items",
+            &[
+                ("name".into(), "Grace".into()),
+                ("note".into(), String::new()),
+                ("amount".into(), "12.50".into()),
+            ],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    execute_action(
+        &db_pool,
+        "INSERT INTO items (name, note, amount) VALUES ('Linus', NULL, NULL)",
+        false,
+    )
+    .await
+    .unwrap();
+
+    let page = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items".into(),
+            offset: 0,
+            limit: 50,
+            sort: Some(SortSpec::new("id", true)),
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.total_rows, 3);
+    assert_eq!(
+        page.result.rows[0][2],
+        CellValue::Text("O'Brien\\path".to_string())
+    );
+    assert_eq!(page.result.rows[1][2], CellValue::Null);
+    assert_eq!(page.result.rows[2][2], CellValue::Null);
+
+    let columns: Vec<String> = page
+        .result
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect();
+
+    // Update a text cell matched by the full original row.
+    let first_row = page.result.rows[0].clone();
+    let affected = update_cell_for_database(
+        &manager,
+        &profile,
+        password,
+        &CellUpdate {
+            database: old_db.clone(),
+            table: "items".into(),
+            column: "note".into(),
+            new_value: EditValue::Text("updated 'quote' \\ path".into()),
+            columns: columns.clone(),
+            original_row: first_row,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(affected, 1);
+
+    // Update a NULL cell (row with NULL note) using NULL-safe row matching,
+    // then set it back to NULL explicitly.
+    let null_row = page.result.rows[2].clone();
+    assert_eq!(null_row[2], CellValue::Null);
+    let affected = update_cell_for_database(
+        &manager,
+        &profile,
+        password,
+        &CellUpdate {
+            database: old_db.clone(),
+            table: "items".into(),
+            column: "note".into(),
+            new_value: EditValue::Text("filled".into()),
+            columns: columns.clone(),
+            original_row: null_row.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(affected, 1);
+    let mut filled_row = null_row;
+    filled_row[2] = CellValue::Text("filled".into());
+    let affected = update_cell_for_database(
+        &manager,
+        &profile,
+        password,
+        &CellUpdate {
+            database: old_db.clone(),
+            table: "items".into(),
+            column: "note".into(),
+            new_value: EditValue::Null,
+            columns: columns.clone(),
+            original_row: filled_row,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(affected, 1);
+
+    let page = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items".into(),
+            offset: 0,
+            limit: 50,
+            sort: Some(SortSpec::new("id", true)),
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        page.result.rows[0][2],
+        CellValue::Text("updated 'quote' \\ path".to_string())
+    );
+    assert_eq!(page.result.rows[2][2], CellValue::Null);
+
+    // Delete one selected row via full-row match, then the remaining two.
+    let one_deleted = delete_rows_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        "items",
+        &columns,
+        &[page.result.rows[1].clone()],
+    )
+    .await
+    .unwrap();
+    assert_eq!(one_deleted, 1);
+    let remaining = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items".into(),
+            offset: 0,
+            limit: 50,
+            sort: Some(SortSpec::new("id", true)),
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(remaining.total_rows, 2);
+    let deleted = delete_rows_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        "items",
+        &columns,
+        &remaining.result.rows,
+    )
+    .await
+    .unwrap();
+    assert_eq!(deleted, 2);
+
+    // Clone structure + data, clone structure only, truncate with FK toggle off.
+    execute_action(
+        &db_pool,
+        "INSERT INTO items (name, note, amount) VALUES ('Aki', 'note', 1.25)",
+        false,
+    )
+    .await
+    .unwrap();
+    clone_table_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        "items",
+        "items_copy",
+        true,
+    )
+    .await
+    .unwrap();
+    clone_table_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        "items",
+        "items_struct",
+        false,
+    )
+    .await
+    .unwrap();
+    let copied = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items_copy".into(),
+            offset: 0,
+            limit: 50,
+            sort: None,
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(copied.total_rows, 1);
+    let struct_only = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items_struct".into(),
+            offset: 0,
+            limit: 50,
+            sort: None,
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(struct_only.total_rows, 0);
+    let struct_columns =
+        describe_table_for_database(&manager, &profile, password, &old_db, "items_struct")
+            .await
+            .unwrap();
+    assert_eq!(struct_columns.rows.len(), 4);
+
+    truncate_table_for_database(&manager, &profile, password, &old_db, "items_copy", true)
+        .await
+        .unwrap();
+    let truncated = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &old_db,
+        &PageRequest {
+            database: old_db.clone(),
+            table: "items_copy".into(),
+            offset: 0,
+            limit: 50,
+            sort: None,
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(truncated.total_rows, 0);
+
+    // Drop a parent table while FK checks are off on one connection.
+    drop_table_for_database(&manager, &profile, password, &old_db, "parent", true)
+        .await
+        .unwrap();
+    drop_table_for_database(&manager, &profile, password, &old_db, "items_copy", true)
+        .await
+        .unwrap();
+
+    // Rename database: creates the new schema, moves every table, drops old.
+    let overview = get_schema_overview(&db_pool).await.unwrap();
+    let tables = overview
+        .databases
+        .iter()
+        .find(|database| database.name == old_db)
+        .map(|database| database.tables.clone())
+        .expect("old database missing");
+    assert!(!tables.is_empty());
+    rename_database_for_server(&manager, &profile, password, &old_db, &new_db, &tables)
+        .await
+        .unwrap();
+    let overview = get_schema_overview(&db_pool).await.unwrap();
+    assert!(overview
+        .databases
+        .iter()
+        .all(|database| database.name != old_db));
+    assert!(overview
+        .databases
+        .iter()
+        .any(|database| database.name == new_db));
+
+    let renamed_page = run_table_page_for_database(
+        &manager,
+        &profile,
+        password,
+        &new_db,
+        &PageRequest {
+            database: new_db.clone(),
+            table: "items".into(),
+            offset: 0,
+            limit: 50,
+            sort: None,
+            filters: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed_page.total_rows, 1);
+
+    drop_database_for_server(&manager, &profile, password, &new_db)
+        .await
+        .unwrap();
+    assert!(manager.cached_pool(&profile, None).await.is_some());
     manager.close_all().await;
 }
