@@ -1,6 +1,6 @@
 //! Workspace shell: sidebar schema tree, tab strip, content area, and
-//! connection status. Table browsing and the SQL editor arrive in later
-//! phases; their tabs show a placeholder here.
+//! connection status. Table tabs render the table browser; query tabs
+//! render the SQL editor.
 
 use iced::widget::scrollable::{Direction, Scrollbar};
 use iced::widget::{
@@ -13,6 +13,7 @@ use crate::state::workspace::{
     DdlDialogKind, DdlDialogState, TabKind, WorkspaceState, WorkspaceStatus, WorkspaceTab,
 };
 use crate::theme;
+use crate::ui::query as query_ui;
 use crate::ui::table as table_ui;
 
 pub const SCHEMA_SEARCH_ID: &str = "workspace-schema-search";
@@ -202,10 +203,15 @@ fn main_area(state: &WorkspaceState) -> Element<'_, Message> {
     }
 
     let content = match state.active_tab() {
-        Some(tab) => match tab.table_state() {
-            Some(table) => table_ui::view(table),
-            None => tab_placeholder(tab),
-        },
+        Some(tab) => {
+            if let Some(table) = tab.table_state() {
+                table_ui::view(table)
+            } else if let Some(query) = tab.query_state() {
+                query_ui::view(query, &state.query_history)
+            } else {
+                tab_placeholder(tab)
+            }
+        }
         None => empty_workspace(),
     };
     main = main.push(content);
@@ -1157,7 +1163,9 @@ fn empty_workspace() -> Element<'static, Message> {
         Space::new().height(Length::Fixed(10.0)),
         shortcut_row("Cmd/Ctrl + B", "Toggle sidebar"),
         shortcut_row("/ or Cmd/Ctrl + F", "Focus sidebar search"),
-        shortcut_row("Cmd/Ctrl + R", "Refresh schema"),
+        shortcut_row("Cmd/Ctrl + R", "Refresh schema / re-run query"),
+        shortcut_row("Cmd/Ctrl + Enter", "Run query"),
+        shortcut_row("Cmd/Ctrl + T / W", "New / close query tab"),
     ]
     .spacing(0)
     .width(Length::Fixed(360.0))
@@ -1185,9 +1193,9 @@ fn tab_placeholder(tab: &WorkspaceTab) -> Element<'_, Message> {
                 "QUERY",
                 "New Query".to_string(),
                 if database.is_empty() {
-                    "Custom SQL — the query editor arrives in a later phase.".to_string()
+                    "Custom SQL.".to_string()
                 } else {
-                    format!("{database} — the query editor arrives in a later phase.")
+                    format!("{database} — custom SQL.")
                 },
             )
         }
@@ -1382,6 +1390,8 @@ mod tests {
         let mut state = workspace();
         let _ = view(&state);
         state.open_table_tab("shop", "orders");
+        let _ = view(&state);
+        state.open_query_tab();
         let _ = view(&state);
 
         let kinds = vec![

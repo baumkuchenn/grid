@@ -1,10 +1,12 @@
 use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt;
-use sqlx::mysql::MySqlPool;
-use sqlx::{Column, Row, TypeInfo};
+use sqlx::mysql::{MySqlPool, MySqlQueryResult, MySqlRow};
+use sqlx::{Column, Either, Row, TypeInfo};
+use tokio::sync::watch;
 
-use crate::error::CoreResult;
+use crate::connection::{ConnectionProfile, PoolManager};
+use crate::error::{CoreError, CoreResult};
 use crate::value::{decode_cell, CellValue};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,40 +64,133 @@ pub async fn server_version(pool: &MySqlPool) -> CoreResult<String> {
 ///
 /// Full-result behavior is intentional for the query editor (parity with the
 /// Flutter app until a paging UX exists). Table browsing uses the paged path
-/// in `table.rs` instead.
+/// in `table.rs` instead. Statements without a result set (INSERT/UPDATE/
+/// DELETE/DDL) return their affected-row count with no columns; statements
+/// with a result set return every row (never a silent LIMIT) and zero
+/// affected rows. If a statement produces multiple result sets (e.g. a
+/// stored procedure), rows are appended using the first set's columns,
+/// matching the previous collector behavior.
 pub async fn run_query(pool: &MySqlPool, sql: &str) -> CoreResult<QueryResult> {
-    let started = Instant::now();
+    run_query_inner(pool, sql, None).await
+}
 
-    let mut rows = sqlx::query(sql).fetch(pool);
-    let Some(first_row) = rows.try_next().await? else {
-        return Ok(QueryResult {
-            elapsed: started.elapsed(),
-            ..QueryResult::default()
-        });
-    };
+/// Like [`run_query`], but returns [`CoreError::Cancelled`] as soon as the
+/// watch channel is set (or its sender is dropped), abandoning the query
+/// instead of collecting the rest of the result.
+pub async fn run_query_cancellable(
+    pool: &MySqlPool,
+    sql: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> CoreResult<QueryResult> {
+    run_query_inner(pool, sql, Some(cancel)).await
+}
 
-    let columns: Vec<ColumnMeta> = first_row
-        .columns()
-        .iter()
-        .map(|column| ColumnMeta {
-            name: column.name().to_string(),
-            type_name: column.type_info().name().to_string(),
-        })
-        .collect();
+/// Resolve/create the pool for `database` (`None` selects the profile default
+/// database) and run arbitrary SQL against it.
+pub async fn run_query_for_database(
+    pools: &PoolManager,
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+) -> CoreResult<QueryResult> {
+    let pool = pools.pool(profile, password, database).await?;
+    run_query(&pool, sql).await
+}
 
-    let column_count = columns.len();
-    let mut result_rows = Vec::new();
-    result_rows.push(decode_row(&first_row, column_count));
-    while let Some(row) = rows.try_next().await? {
-        result_rows.push(decode_row(&row, column_count));
+/// Cancellable variant of [`run_query_for_database`].
+pub async fn run_query_for_database_cancellable(
+    pools: &PoolManager,
+    profile: &ConnectionProfile,
+    password: Option<&str>,
+    database: Option<&str>,
+    sql: &str,
+    cancel: &mut watch::Receiver<bool>,
+) -> CoreResult<QueryResult> {
+    let pool = pools.pool(profile, password, database).await?;
+    run_query_cancellable(&pool, sql, cancel).await
+}
+
+#[derive(Default)]
+struct Collected {
+    columns: Vec<ColumnMeta>,
+    rows: Vec<Vec<CellValue>>,
+    affected_rows: u64,
+}
+
+impl Collected {
+    fn push(&mut self, item: Either<MySqlQueryResult, MySqlRow>) {
+        match item {
+            Either::Left(done) => self.affected_rows += done.rows_affected(),
+            Either::Right(row) => {
+                if self.columns.is_empty() {
+                    self.columns = row
+                        .columns()
+                        .iter()
+                        .map(|column| ColumnMeta {
+                            name: column.name().to_string(),
+                            type_name: column.type_info().name().to_string(),
+                        })
+                        .collect();
+                }
+                let column_count = self.columns.len();
+                self.rows.push(decode_row(&row, column_count));
+            }
+        }
     }
 
-    Ok(QueryResult {
-        columns,
-        rows: result_rows,
-        affected_rows: 0,
-        elapsed: started.elapsed(),
-    })
+    fn finish(self, elapsed: Duration) -> QueryResult {
+        QueryResult {
+            columns: self.columns,
+            rows: self.rows,
+            affected_rows: self.affected_rows,
+            elapsed,
+        }
+    }
+}
+
+// `fetch_many` yields an `Either<QueryResult, Row>` per statement/result set,
+// which is how affected rows survive for DML/DDL. It is deprecated only
+// because multiple statements per prepared statement are SQLite-specific;
+// the MySQL text-protocol path used here is the supported single-statement
+// flow.
+#[allow(deprecated)]
+async fn run_query_inner(
+    pool: &MySqlPool,
+    sql: &str,
+    mut cancel: Option<&mut watch::Receiver<bool>>,
+) -> CoreResult<QueryResult> {
+    let started = Instant::now();
+    let mut collected = Collected::default();
+    let mut stream = sqlx::query(sql).fetch_many(pool);
+
+    if let Some(cancel) = cancel.as_mut() {
+        if *cancel.borrow() || cancel.is_closed() {
+            return Err(CoreError::Cancelled);
+        }
+        loop {
+            tokio::select! {
+                biased;
+                changed = cancel.changed() => {
+                    if changed.is_err() || *cancel.borrow() || cancel.is_closed() {
+                        return Err(CoreError::Cancelled);
+                    }
+                }
+                item = stream.try_next() => {
+                    match item? {
+                        Some(item) => collected.push(item),
+                        None => break,
+                    }
+                }
+            }
+        }
+    } else {
+        while let Some(item) = stream.try_next().await? {
+            collected.push(item);
+        }
+    }
+
+    Ok(collected.finish(started.elapsed()))
 }
 
 fn decode_row(row: &sqlx::mysql::MySqlRow, column_count: usize) -> Vec<CellValue> {

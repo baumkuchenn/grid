@@ -10,9 +10,11 @@ use grid_core::{
     delete_rows_for_database, describe_table_for_database, drop_database_for_server,
     drop_table_for_database, execute_action, get_schema_overview, insert_row_for_database,
     quote_mysql_identifier, rename_database_for_server, run_describe_table, run_query,
-    run_show_indexes, run_table_page, run_table_page_for_database, show_indexes_for_database,
-    test_connection, truncate_table_for_database, update_cell_for_database, CellUpdate, CellValue,
-    ConnectionProfile, EditValue, FilterOperator, PageRequest, PoolManager, SortSpec, TableFilter,
+    run_query_cancellable, run_query_for_database, run_show_indexes, run_table_page,
+    run_table_page_for_database, show_indexes_for_database, test_connection,
+    truncate_table_for_database, update_cell_for_database, CellUpdate, CellValue,
+    ConnectionProfile, CoreError, EditValue, FilterOperator, PageRequest, PoolManager, SortSpec,
+    TableFilter,
 };
 
 struct Target {
@@ -767,5 +769,128 @@ async fn mutation_and_ddl_roundtrip() {
         .await
         .unwrap();
     assert!(manager.cached_pool(&profile, None).await.is_some());
+    manager.close_all().await;
+}
+
+#[tokio::test]
+#[ignore = "requires GRID_TEST_MYSQL_URL pointing at a disposable MySQL 8 database"]
+async fn query_editor_roundtrip_and_cancel() {
+    let target = target_from_env().expect("set GRID_TEST_MYSQL_URL to run integration tests");
+    let profile = ConnectionProfile {
+        id: format!("phase6-integration-{}", std::process::id()),
+        name: "Phase 6 integration".to_string(),
+        host: target.host.clone(),
+        port: target.port,
+        user: target.user.clone(),
+        database: Some(target.database.clone()),
+    };
+    let manager = PoolManager::new();
+    let pool = manager
+        .pool(&profile, target.password.as_deref(), None)
+        .await
+        .expect("connect failed");
+
+    let table = format!("_grid_query_phase6_{}", std::process::id());
+    let quoted = quote_mysql_identifier(&table);
+    execute_action(&pool, &format!("DROP TABLE IF EXISTS {quoted}"), false)
+        .await
+        .unwrap();
+
+    // DDL through the arbitrary-query path: no columns, zero affected rows.
+    let created = run_query(
+        &pool,
+        &format!(
+            "CREATE TABLE {quoted} (
+                id INT UNSIGNED NOT NULL PRIMARY KEY,
+                name VARCHAR(50) NOT NULL
+            )"
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(created.columns.is_empty());
+    assert!(created.rows.is_empty());
+    assert_eq!(created.affected_rows, 0);
+
+    // DML reports affected rows instead of an empty result set.
+    let inserted = run_query(
+        &pool,
+        &format!("INSERT INTO {quoted} (id, name) VALUES (1, 'Aki'), (2, 'Budi')"),
+    )
+    .await
+    .unwrap();
+    assert!(inserted.columns.is_empty());
+    assert_eq!(inserted.affected_rows, 2);
+
+    // SELECT collects the full result (no silent limit) with typed cells.
+    let selected = run_query(&pool, &format!("SELECT id, name FROM {quoted} ORDER BY id"))
+        .await
+        .unwrap();
+    assert_eq!(selected.columns.len(), 2);
+    assert_eq!(selected.rows.len(), 2);
+    assert_eq!(selected.affected_rows, 0);
+    assert_eq!(selected.rows[1][1], CellValue::Text("Budi".to_string()));
+
+    let updated = run_query(
+        &pool,
+        &format!("UPDATE {quoted} SET name = 'Budi2' WHERE id = 2"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(updated.affected_rows, 1);
+
+    let deleted = run_query(&pool, &format!("DELETE FROM {quoted} WHERE id = 2"))
+        .await
+        .unwrap();
+    assert_eq!(deleted.affected_rows, 1);
+
+    // The profile/database wrapper runs against the resolved pool.
+    let via_profile = run_query_for_database(
+        &manager,
+        &profile,
+        target.password.as_deref(),
+        Some(&target.database),
+        &format!("SELECT COUNT(*) FROM {quoted}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(via_profile.rows.len(), 1);
+    assert_eq!(via_profile.rows[0][0].display(), "1");
+
+    // Errors surface the readable MySQL message.
+    let missing_table = quote_mysql_identifier(&format!("{table}_missing"));
+    let missing = format!("SELECT * FROM {missing_table}");
+    let error = run_query(&pool, &missing).await.unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("1146") || message.contains("doesn't exist"),
+        "expected a readable MySQL error, got: {message}"
+    );
+
+    // Cancellation abandons a running query promptly and the pool stays
+    // usable (the connection the server was sleeping on is discarded).
+    let (sender, mut receiver) = tokio::sync::watch::channel(false);
+    let cancel_pool = pool.clone();
+    let handle = tokio::spawn(async move {
+        run_query_cancellable(&cancel_pool, "SELECT SLEEP(30)", &mut receiver).await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    sender.send_replace(true);
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("cancelled query did not stop")
+        .expect("cancel task panicked");
+    assert!(
+        matches!(joined, Err(CoreError::Cancelled)),
+        "expected Cancelled, got {joined:?}"
+    );
+    for _ in 0..5 {
+        let ping = run_query(&pool, "SELECT 1 AS ok").await.unwrap();
+        assert_eq!(ping.rows.len(), 1);
+    }
+
+    execute_action(&pool, &format!("DROP TABLE IF EXISTS {quoted}"), false)
+        .await
+        .unwrap();
     manager.close_all().await;
 }

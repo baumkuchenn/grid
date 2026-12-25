@@ -14,7 +14,11 @@ use grid_core::{
     PoolManager, SchemaOverview, SecretStore,
 };
 
+use super::query::QueryTabState;
 use super::table::TableTabState;
+
+/// Cap for the in-memory, per-session query history shared by query tabs.
+pub const MAX_QUERY_HISTORY: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkspaceStatus {
@@ -185,8 +189,10 @@ pub struct WorkspaceTab {
     pub kind: TabKind,
     /// Per-tab state for table-browser tabs.
     pub table: Option<TableTabState>,
-    /// Request id reserved for tab-scoped async results (query results in
-    /// Phase 6). Stale results are rejected.
+    /// Per-tab state for query-editor tabs.
+    pub query: Option<QueryTabState>,
+    /// Request id reserved for tab-scoped async results. Stale results are
+    /// rejected.
     request_id: u64,
 }
 
@@ -200,18 +206,20 @@ impl WorkspaceTab {
                 table: table.to_string(),
             },
             table: Some(TableTabState::new(database, table)),
+            query: None,
             request_id: 0,
         }
     }
 
-    fn query(sequence: u64) -> Self {
+    fn query(sequence: u64, database: String) -> Self {
         Self {
             id: format!("query_{sequence}"),
             title: "New Query".to_string(),
             kind: TabKind::Query {
-                database: String::new(),
+                database: database.clone(),
             },
             table: None,
+            query: Some(QueryTabState::new(database)),
             request_id: 0,
         }
     }
@@ -225,6 +233,10 @@ impl WorkspaceTab {
 
     pub fn table_state(&self) -> Option<&TableTabState> {
         self.table.as_ref()
+    }
+
+    pub fn query_state(&self) -> Option<&QueryTabState> {
+        self.query.as_ref()
     }
 
     pub fn table_target(&self) -> Option<(&str, &str)> {
@@ -247,8 +259,8 @@ impl WorkspaceTab {
         self.request_id
     }
 
-    /// Checked by table/query result handlers in Phases 4 and 6; covered by
-    /// unit tests here as the Phase 3 request-id guard for tab data.
+    /// Checked by table/query result handlers; covered by unit tests here
+    /// as the Phase 3 request-id guard for tab data.
     #[allow(dead_code)]
     pub fn accepts_request(&self, request_id: u64) -> bool {
         request_id != 0 && self.request_id == request_id
@@ -389,6 +401,9 @@ pub struct WorkspaceState {
     pub heartbeat_seq: u64,
     pub ddl_dialog: Option<DdlDialogState>,
     pub ddl_seq: u64,
+    /// Successful query texts, most recent first; in-memory for this
+    /// workspace session only.
+    pub query_history: Vec<String>,
     query_sequence: u64,
 }
 
@@ -407,6 +422,7 @@ impl WorkspaceState {
             heartbeat_seq: 0,
             ddl_dialog: None,
             ddl_seq: 0,
+            query_history: Vec::new(),
             query_sequence: 0,
         }
     }
@@ -424,12 +440,15 @@ impl WorkspaceState {
         self.connection_epoch
     }
 
-    /// Invalidate in-flight table/inspector work on every open table tab.
+    /// Invalidate in-flight table/inspector/query work on every open tab.
     pub fn on_connection_lost(&mut self) {
         self.fail_ddl_on_connection_loss();
         for tab in &mut self.tabs {
             if let Some(table) = tab.table.as_mut() {
                 table.on_connection_lost();
+            }
+            if let Some(query) = tab.query.as_mut() {
+                query.on_connection_lost();
             }
         }
     }
@@ -489,10 +508,30 @@ impl WorkspaceState {
 
     pub fn open_query_tab(&mut self) {
         self.query_sequence = self.query_sequence.wrapping_add(1);
-        let tab = WorkspaceTab::query(self.query_sequence);
+        // Query tabs run against the profile's default database (empty when
+        // the profile has none), matching the Flutter editor's empty
+        // database name. Fully qualified SQL still works either way.
+        let database = self.profile.database.clone().unwrap_or_default();
+        let tab = WorkspaceTab::query(self.query_sequence, database);
         let tab_id = tab.id.clone();
         self.tabs.push(tab);
         self.active_tab = Some(tab_id);
+    }
+
+    /// Record a successful run at the front of the session history,
+    /// de-duplicated and capped at [`MAX_QUERY_HISTORY`].
+    pub fn record_query_history(&mut self, sql: String) {
+        let sql = sql.trim().to_string();
+        if sql.is_empty() {
+            return;
+        }
+        self.query_history.retain(|entry| entry != &sql);
+        self.query_history.insert(0, sql);
+        self.query_history.truncate(MAX_QUERY_HISTORY);
+    }
+
+    pub fn clear_query_history(&mut self) {
+        self.query_history.clear();
     }
 
     pub fn select_tab(&mut self, tab_id: &str) {
@@ -505,6 +544,9 @@ impl WorkspaceState {
         let Some(index) = self.tabs.iter().position(|tab| tab.id == tab_id) else {
             return;
         };
+        if let Some(query) = self.tabs[index].query.as_mut() {
+            query.cancel_run();
+        }
         self.tabs.remove(index);
         if self.active_tab.as_deref() == Some(tab_id) {
             self.active_tab = if self.tabs.is_empty() {
@@ -1346,5 +1388,76 @@ mod tests {
         assert_eq!(query.badge(), "SQL");
         assert_eq!(query.table_target(), None);
         assert_eq!(query.database(), "");
+        assert!(query.query_state().is_some());
+        assert!(query.table_state().is_none());
+    }
+
+    #[test]
+    fn query_tabs_use_profile_database_and_history_is_capped_and_deduped() {
+        let mut profile = profile();
+        profile.database = Some("shop".into());
+        let mut state = WorkspaceState::new(1, profile);
+        state.open_query_tab();
+        let tab = state.active_tab().unwrap();
+        assert_eq!(tab.database(), "shop");
+        assert_eq!(tab.query_state().unwrap().database, "shop");
+
+        state.record_query_history("  SELECT 1  ".into());
+        state.record_query_history("SELECT 2".into());
+        state.record_query_history("SELECT 1".into());
+        state.record_query_history("   ".into());
+        assert_eq!(
+            state.query_history,
+            vec!["SELECT 1".to_string(), "SELECT 2".to_string()],
+            "re-runs move to the front; blank SQL is skipped"
+        );
+
+        for index in 0..(MAX_QUERY_HISTORY + 5) {
+            state.record_query_history(format!("SELECT {index}"));
+        }
+        assert_eq!(state.query_history.len(), MAX_QUERY_HISTORY);
+        assert_eq!(
+            state.query_history[0],
+            format!("SELECT {}", MAX_QUERY_HISTORY + 4)
+        );
+
+        state.clear_query_history();
+        assert!(state.query_history.is_empty());
+    }
+
+    #[test]
+    fn query_tabs_carry_running_state_through_connection_loss_and_close() {
+        let mut state = workspace();
+        state.open_query_tab();
+        let tab_id = state.active_tab().unwrap().id.clone();
+        let plan = state
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .unwrap()
+            .query
+            .as_mut()
+            .unwrap()
+            .begin_run("SELECT SLEEP(30)".into())
+            .unwrap();
+
+        state.on_connection_lost();
+        let query = state.active_tab().unwrap().query_state().unwrap();
+        assert!(!query.running);
+        assert!(query.error.is_some(), "running query fails on disconnect");
+
+        let plan2 = state
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.id == tab_id)
+            .unwrap()
+            .query
+            .as_mut()
+            .unwrap()
+            .begin_run("SELECT SLEEP(30)".into())
+            .unwrap();
+        state.close_tab(&tab_id);
+        assert!(state.tabs.is_empty());
+        assert_ne!(plan.request_id, plan2.request_id);
     }
 }

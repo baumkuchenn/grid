@@ -24,6 +24,9 @@ pub enum CoreError {
 
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+
+    #[error("query cancelled")]
+    Cancelled,
 }
 
 pub type CoreResult<T> = Result<T, CoreError>;

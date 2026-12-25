@@ -302,11 +302,11 @@ fn inline_editor_cell<'a>(
     .into()
 }
 
-fn max_chars_for_width(width: f32) -> usize {
+pub(crate) fn max_chars_for_width(width: f32) -> usize {
     (((width.max(MIN_COLUMN_WIDTH) - 24.0) / 7.2).floor() as usize).max(4)
 }
 
-fn truncate(value: &str, max_chars: usize) -> String {
+pub(crate) fn truncate(value: &str, max_chars: usize) -> String {
     if value.chars().count() <= max_chars {
         return value.to_string();
     }
@@ -315,7 +315,7 @@ fn truncate(value: &str, max_chars: usize) -> String {
     out
 }
 
-fn tooltip_box<'a>(value: String) -> Element<'a, Message> {
+pub(crate) fn tooltip_box<'a>(value: String) -> Element<'a, Message> {
     container(text(value).font(theme::MONO).size(10.0).color(theme::WHITE))
         .padding([5, 8])
         .max_width(420.0)

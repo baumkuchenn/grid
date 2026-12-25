@@ -21,7 +21,10 @@ pub use mutation::{
     insert_row_for_database, rename_database_for_server, truncate_table_for_database,
     update_cell_for_database, CellUpdate,
 };
-pub use query::{execute_action, run_query, server_version, ColumnMeta, QueryResult};
+pub use query::{
+    execute_action, run_query, run_query_cancellable, run_query_for_database,
+    run_query_for_database_cancellable, server_version, ColumnMeta, QueryResult,
+};
 pub use schema::{get_schema_overview, DatabaseSchema, SchemaOverview};
 pub use sql::{
     build_clone_table_sql, build_create_database_sql, build_create_table_sql,

@@ -14,6 +14,7 @@ use crate::state::connections::{
     self, ConnectionForm, ConnectionTest, ConnectionsModal, ConnectionsState, FormField,
     InitialLoad,
 };
+use crate::state::query::{self as query_state, QueryApply, QueryMessage};
 use crate::state::table::{
     self as table_state, InlineEditCommit, InspectorQueryKind, MutationApply, MutationKind,
     TableMessage, FILTER_DEBOUNCE,
@@ -21,6 +22,7 @@ use crate::state::table::{
 use crate::state::workspace::{self, DdlApply, DdlDialogKind, WorkspaceState, WorkspaceStatus};
 use crate::theme;
 use crate::ui;
+use iced_code_editor::Message as EditorMessage;
 
 /// Recorded at the very start of `main` for cold-start measurements.
 pub static PROCESS_START: OnceLock<Instant> = OnceLock::new();
@@ -115,8 +117,11 @@ pub enum Message {
     OpenQueryTab,
     SelectTab(String),
     CloseTab(String),
+    CloseActiveTab,
     ToggleSidebar,
+    ToggleSidebarShortcut,
     FocusSchemaSearch,
+    FocusSchemaSearchNow,
     RefreshWorkspace,
 
     // Workspace table browser
@@ -162,6 +167,17 @@ pub enum Message {
         result: Result<u64, String>,
     },
 
+    // Workspace query editor
+    Query(QueryMessage),
+    QueryRunFinished {
+        session_id: u64,
+        epoch: u64,
+        tab_id: String,
+        request_id: u64,
+        result: Result<QueryResult, String>,
+    },
+    RunQueryShortcut,
+
     // Workspace DDL dialogs
     OpenDdlDialog(DdlDialogKind),
     DdlNameChanged(String),
@@ -198,6 +214,9 @@ pub struct GridApp {
     form_test_seq: u64,
     /// Monotonic workspace session id used to drop stale async results.
     workspace_session_seq: u64,
+    /// Set when the active query editor reports `Enter`; the matching
+    /// Cmd/Ctrl+Enter shortcut uses it to undo the inserted newline.
+    query_enter_pending: bool,
     first_frame_ms: Option<f64>,
 }
 
@@ -222,6 +241,7 @@ impl GridApp {
             toast_seq: 0,
             form_test_seq: 0,
             workspace_session_seq: 0,
+            query_enter_pending: false,
             first_frame_ms: None,
         };
 
@@ -348,6 +368,169 @@ impl GridApp {
         let tab = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id)?;
         let table = tab.table.as_mut()?;
         Some(action(table))
+    }
+
+    fn active_query_tab_id(&self) -> Option<String> {
+        let workspace = self.workspace.as_ref()?;
+        let tab = workspace.active_tab()?;
+        tab.query.as_ref()?;
+        Some(tab.id.clone())
+    }
+
+    fn with_query<R>(
+        &mut self,
+        tab_id: &str,
+        action: impl FnOnce(&mut query_state::QueryTabState) -> R,
+    ) -> Option<R> {
+        let workspace = self.workspace.as_mut()?;
+        let tab = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id)?;
+        let query = tab.query.as_mut()?;
+        Some(action(query))
+    }
+
+    /// True while the active query tab's editor has canvas focus. Workspace
+    /// shortcuts must not fire while the user is typing SQL.
+    fn active_query_editor_focused(&self) -> bool {
+        let Some(workspace) = self.workspace.as_ref() else {
+            return false;
+        };
+        workspace
+            .active_tab()
+            .and_then(|tab| tab.query.as_ref())
+            .is_some_and(|query| query.editor_focused)
+    }
+
+    fn start_query_run(&mut self, tab_id: &str) -> Task<Message> {
+        let plan = self
+            .with_query(tab_id, |query| {
+                let sql = query.editor.content();
+                query.begin_run(sql)
+            })
+            .flatten();
+        let Some(plan) = plan else {
+            return Task::none();
+        };
+        let Some(workspace) = self.workspace.as_ref() else {
+            return Task::none();
+        };
+        let session_id = workspace.session_id;
+        let epoch = workspace.connection_epoch;
+        let profile = workspace.profile.clone();
+        let connected = matches!(workspace.status, WorkspaceStatus::Connected(_));
+        if !connected {
+            self.with_query(tab_id, |query| {
+                query.apply_result(
+                    plan.request_id,
+                    Err("Connection lost. Reconnect before running queries.".to_string()),
+                );
+            });
+            return Task::none();
+        }
+        let result_tab_id = tab_id.to_string();
+        let request_id = plan.request_id;
+        Task::perform(
+            query_state::run_query_text(self.pool.clone(), self.secrets.clone(), profile, plan),
+            move |result| Message::QueryRunFinished {
+                session_id,
+                epoch,
+                tab_id: result_tab_id.clone(),
+                request_id,
+                result,
+            },
+        )
+    }
+
+    fn handle_query_message(&mut self, tab_id: &str, message: QueryMessage) -> Task<Message> {
+        match message {
+            QueryMessage::Editor(editor_message) => {
+                let task = self.with_query(tab_id, |query| {
+                    query_state::update_editor(query, &editor_message)
+                });
+                match task {
+                    Some(task) => task.map(|next| Message::Query(QueryMessage::Editor(next))),
+                    None => Task::none(),
+                }
+            }
+            QueryMessage::Run => self.start_query_run(tab_id),
+            QueryMessage::Cancel => {
+                self.with_query(tab_id, |query| {
+                    query.cancel_run();
+                });
+                Task::none()
+            }
+            QueryMessage::SelectCell { row, col } => {
+                self.with_query(tab_id, |query| {
+                    query.select_cell(row, col);
+                });
+                Task::none()
+            }
+            QueryMessage::CopyAll => {
+                let payload = self
+                    .with_query(tab_id, |query| query.copy_all_payload())
+                    .flatten();
+                self.copy_payload(payload)
+            }
+            QueryMessage::CopySelection => {
+                let payload = self
+                    .with_query(tab_id, |query| query.copy_selection_payload())
+                    .flatten();
+                self.copy_payload(payload)
+            }
+            QueryMessage::ToggleHistory => {
+                self.with_query(tab_id, |query| query.toggle_history());
+                Task::none()
+            }
+            QueryMessage::LoadHistory(index) => {
+                let Some(sql) = self
+                    .workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.query_history.get(index).cloned())
+                else {
+                    return Task::none();
+                };
+                let task = self.with_query(tab_id, |query| {
+                    query.close_history();
+                    query.editor.reset(&sql)
+                });
+                match task {
+                    Some(task) => task.map(|next| Message::Query(QueryMessage::Editor(next))),
+                    None => Task::none(),
+                }
+            }
+            QueryMessage::ClearHistory => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.clear_query_history();
+                }
+                Task::none()
+            }
+            QueryMessage::DismissError => {
+                self.with_query(tab_id, |query| {
+                    query.dismiss_error();
+                });
+                Task::none()
+            }
+            QueryMessage::Synced(offset) => {
+                let Some(header_id) = self.with_query(tab_id, |query| query.header_id.clone())
+                else {
+                    return Task::none();
+                };
+                operation::scroll_to(
+                    header_id,
+                    AbsoluteOffset {
+                        x: offset.x,
+                        y: 0.0,
+                    },
+                )
+            }
+            QueryMessage::ResizeColumn(column, delta) => {
+                self.with_query(tab_id, |query| query.resize_column(column, delta));
+                Task::none()
+            }
+            QueryMessage::ResizeFinished => {
+                self.with_query(tab_id, |query| query.finish_resize());
+                Task::none()
+            }
+        }
     }
 
     fn ensure_active_table_loaded(&mut self) -> Task<Message> {
@@ -893,6 +1076,18 @@ impl GridApp {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        // The code editor translates Cmd/Ctrl+Enter into a plain Enter and
+        // inserts a newline; remember the Enter so the matching
+        // RunQueryShortcut can undo it before running (Phase 0 spike
+        // pattern). Any other message clears the flag.
+        match &message {
+            Message::Query(QueryMessage::Editor(EditorMessage::Enter)) => {
+                self.query_enter_pending = true;
+            }
+            Message::RunQueryShortcut => {}
+            _ => self.query_enter_pending = false,
+        }
+
         match message {
             Message::FirstFrame(instant) => {
                 if let Some(start) = PROCESS_START.get() {
@@ -1381,24 +1576,68 @@ impl GridApp {
                 }
                 self.ensure_active_table_loaded()
             }
+            Message::CloseActiveTab => {
+                let active_id = self
+                    .workspace
+                    .as_ref()
+                    .and_then(|workspace| workspace.active_tab.clone());
+                match active_id {
+                    Some(tab_id) => {
+                        if let Some(workspace) = self.workspace.as_mut() {
+                            workspace.close_tab(&tab_id);
+                        }
+                        self.ensure_active_table_loaded()
+                    }
+                    None => Task::none(),
+                }
+            }
             Message::ToggleSidebar => {
                 if let Some(workspace) = self.workspace.as_mut() {
                     workspace.toggle_sidebar();
                 }
                 Task::none()
             }
+            Message::ToggleSidebarShortcut => {
+                if self.active_query_editor_focused() {
+                    Task::none()
+                } else {
+                    self.update(Message::ToggleSidebar)
+                }
+            }
             Message::FocusSchemaSearch => {
+                if self.active_query_editor_focused() {
+                    return Task::none();
+                }
                 let Some(workspace) = self.workspace.as_mut() else {
                     return Task::none();
                 };
                 if !workspace.sidebar_visible {
                     workspace.sidebar_visible = true;
                     // Focus after the newly shown input is laid out.
-                    return Task::done(Message::FocusSchemaSearch);
+                    return Task::done(Message::FocusSchemaSearchNow);
                 }
                 operation::focus::<Message>(ui::workspace::SCHEMA_SEARCH_ID)
             }
+            Message::FocusSchemaSearchNow => {
+                operation::focus::<Message>(ui::workspace::SCHEMA_SEARCH_ID)
+            }
             Message::RefreshWorkspace => {
+                // Shortcuts stay out of the way while typing SQL; on a query
+                // tab with the editor unfocused, refresh re-runs the query.
+                if self.active_query_editor_focused() {
+                    return Task::none();
+                }
+                if let Some(tab_id) = self.active_query_tab_id() {
+                    let connected = self.workspace.as_ref().is_some_and(|workspace| {
+                        matches!(workspace.status, WorkspaceStatus::Connected(_))
+                    });
+                    let has_sql = self
+                        .with_query(&tab_id, |query| !query.editor.content().trim().is_empty())
+                        .unwrap_or(false);
+                    if connected && has_sql {
+                        return self.start_query_run(&tab_id);
+                    }
+                }
                 let action = {
                     let Some(workspace) = self.workspace.as_mut() else {
                         return Task::none();
@@ -1430,17 +1669,29 @@ impl GridApp {
                 self.handle_table_message(&tab_id, table_message)
             }
             Message::TableCopyShortcut => {
-                let Some(tab_id) = self.active_table_tab_id() else {
+                if let Some(tab_id) = self.active_table_tab_id() {
+                    let payload = self
+                        .with_table(&tab_id, |table| {
+                            if !table.can_copy_shortcut() {
+                                None
+                            } else {
+                                table.copy_shortcut_payload()
+                            }
+                        })
+                        .flatten();
+                    return self.copy_payload(payload);
+                }
+                // Query result grid: copy the selected cell (or all rows)
+                // only while the SQL editor itself is not focused — while
+                // typing, Cmd/Ctrl+C belongs to the editor's own selection.
+                if self.active_query_editor_focused() {
+                    return Task::none();
+                }
+                let Some(tab_id) = self.active_query_tab_id() else {
                     return Task::none();
                 };
                 let payload = self
-                    .with_table(&tab_id, |table| {
-                        if !table.can_copy_shortcut() {
-                            None
-                        } else {
-                            table.copy_shortcut_payload()
-                        }
-                    })
+                    .with_query(&tab_id, |query| query.copy_shortcut_payload())
                     .flatten();
                 self.copy_payload(payload)
             }
@@ -1633,6 +1884,76 @@ impl GridApp {
                 }
             }
 
+            Message::Query(query_message) => {
+                let Some(tab_id) = self.active_query_tab_id() else {
+                    return Task::none();
+                };
+                self.handle_query_message(&tab_id, query_message)
+            }
+            Message::RunQueryShortcut => {
+                let Some(tab_id) = self.active_query_tab_id() else {
+                    return Task::none();
+                };
+                let mut tasks = Vec::new();
+                if self.query_enter_pending {
+                    self.query_enter_pending = false;
+                    // The editor inserted a newline for Cmd/Ctrl+Enter; undo
+                    // it (backspace at the cursor) before running so the
+                    // shortcut leaves the SQL text untouched.
+                    if let Some(task) = self.with_query(&tab_id, |query| {
+                        query.editor.update(&EditorMessage::Backspace)
+                    }) {
+                        tasks.push(task.map(|next| Message::Query(QueryMessage::Editor(next))));
+                    }
+                }
+                tasks.push(self.start_query_run(&tab_id));
+                Task::batch(tasks)
+            }
+            Message::QueryRunFinished {
+                session_id,
+                epoch,
+                tab_id,
+                request_id,
+                result,
+            } => {
+                let apply = {
+                    let Some(workspace) = self.workspace.as_mut() else {
+                        return Task::none();
+                    };
+                    if workspace.session_id != session_id
+                        || workspace.connection_epoch != epoch
+                        || !matches!(workspace.status, WorkspaceStatus::Connected(_))
+                    {
+                        return Task::none();
+                    }
+                    let Some(tab) = workspace.tabs.iter_mut().find(|tab| tab.id == tab_id) else {
+                        return Task::none();
+                    };
+                    tab.query
+                        .as_mut()
+                        .map(|query| query.apply_result(request_id, result))
+                };
+                match apply {
+                    Some(QueryApply::Succeeded {
+                        history_sql,
+                        refresh_schema,
+                        ..
+                    }) => {
+                        if let Some(sql) = history_sql {
+                            if let Some(workspace) = self.workspace.as_mut() {
+                                workspace.record_query_history(sql);
+                            }
+                        }
+                        if refresh_schema {
+                            self.start_schema_load()
+                        } else {
+                            Task::none()
+                        }
+                    }
+                    Some(QueryApply::Failed) | Some(QueryApply::Stale) | None => Task::none(),
+                }
+            }
+
             Message::OpenDdlDialog(kind) => {
                 let opened = self
                     .workspace
@@ -1739,6 +2060,11 @@ impl GridApp {
                                 return Task::none();
                             }
                         }
+                        if let Some(query) = tab.query.as_mut() {
+                            if query.dismiss_history() {
+                                return Task::none();
+                            }
+                        }
                     }
                 }
                 Task::none()
@@ -1828,6 +2154,16 @@ fn app_event(
             ) {
                 return Some(Message::Escape);
             }
+            // Cmd/Ctrl+Enter runs the active query even though the focused
+            // code editor also consumes the key as a plain Enter; the
+            // RunQueryShortcut handler undoes the inserted newline.
+            if matches!(
+                key.as_ref(),
+                keyboard::Key::Named(keyboard::key::Named::Enter)
+            ) && (modifiers.command() || modifiers.control())
+            {
+                return Some(Message::RunQueryShortcut);
+            }
             if status == event::Status::Ignored {
                 if matches!(
                     key.as_ref(),
@@ -1883,13 +2219,19 @@ fn shortcut_message(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Opti
             return Some(Message::FocusSchemaSearch);
         }
         if character.eq_ignore_ascii_case("b") {
-            return Some(Message::ToggleSidebar);
+            return Some(Message::ToggleSidebarShortcut);
         }
         if character.eq_ignore_ascii_case("r") {
             return Some(Message::RefreshWorkspace);
         }
         if character.eq_ignore_ascii_case("c") {
             return Some(Message::TableCopyShortcut);
+        }
+        if character.eq_ignore_ascii_case("t") {
+            return Some(Message::OpenQueryTab);
+        }
+        if character.eq_ignore_ascii_case("w") {
+            return Some(Message::CloseActiveTab);
         }
     }
 
