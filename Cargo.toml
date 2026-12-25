@@ -1,0 +1,71 @@
+[workspace]
+resolver = "2"
+members = ["crates/grid-core", "crates/grid-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.88"
+
+[workspace.dependencies]
+grid-core = { path = "crates/grid-core" }
+
+# UI
+iced = { version = "=0.14.0", default-features = false, features = [
+    "crisp",
+    "web-colors",
+    "thread-pool",
+    "tokio",
+    "highlighter",
+    "advanced",
+    "svg",
+    "x11",
+    "wayland",
+    "linux-theme-detection",
+] }
+iced_table = "=0.14.0"
+iced-code-editor = "=0.8.0"
+rfd = "0.17.2"
+
+# Async
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+futures-util = "0.3"
+
+# Database
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "tls-native-tls",
+    "mysql",
+    "chrono",
+    "bigdecimal",
+    "json",
+] }
+
+# Errors / logging / config
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+directories = "6"
+keyring = { version = "4.2", default-features = false, features = ["v1"] }
+tempfile = "3"
+
+# Values
+chrono = "0.4"
+bigdecimal = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+[patch.crates-io]
+# Grid vendors iced-code-editor 0.8.0 so its `iced` dependency does not force
+# default features (wgpu + tiny-skia) into every build. This keeps
+# `renderer-wgpu` and `renderer-tiny-skia` honest, independently measurable
+# renderer builds. Remove once upstream exposes default-features = false.
+iced-code-editor = { path = "vendor/iced-code-editor" }

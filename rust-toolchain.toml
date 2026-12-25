@@ -1,0 +1,8 @@
+# Pinned toolchain: 1.90.0 is the oldest release that builds the committed
+# Cargo.lock (a few locked deps raised their MSRV above the workspace
+# `rust-version = "1.88"`). Bump deliberately, after a green build.
+# rustup installs this automatically on the first cargo/rustc invocation.
+[toolchain]
+channel = "1.90.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

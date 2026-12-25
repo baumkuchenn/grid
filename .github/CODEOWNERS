@@ -1,0 +1,16 @@
+# Default owner for everything not listed below.
+* @baumkuchenn
+
+# Workflows and release automation: treat changes as release-critical.
+.github/workflows/ @baumkuchenn
+.github/dependabot.yml @baumkuchenn
+.github/rulesets/ @baumkuchenn
+scripts/github/ @baumkuchenn
+
+# Core SQL/security surface.
+crates/grid-core/src/sql/ @baumkuchenn
+crates/grid-core/src/connection.rs @baumkuchenn
+crates/grid-core/src/storage.rs @baumkuchenn
+Cargo.toml @baumkuchenn
+Cargo.lock @baumkuchenn
+rust-toolchain.toml @baumkuchenn

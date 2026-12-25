@@ -1,0 +1,137 @@
+name: Release
+
+# Triggered by version tags (e.g. v0.1.0) on main. Builds installers with
+# cargo-packager on each OS, then publishes a GitHub Release containing the
+# installers, a SHA256SUMS.txt, and the matching CHANGELOG.md section as notes.
+#
+# Signing/notarization is intentionally NOT wired up yet: release builds
+# are unsigned. To enable later, add the platform secrets as repository
+# secrets (never commit them) and extend this workflow:
+#   macOS:  APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, MACOS_CERTIFICATE,
+#           MACOS_CERTIFICATE_PWD  (codesign + notarize via cargo-packager
+#           [package.metadata.packager.macos] signing-identity)
+#   Windows: WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD
+#            ([package.metadata.packager.windows] certificate-thumbprint)
+on:
+  push:
+    tags:
+      - "v*"
+
+# Least privilege by default; only the publish job gets contents: write.
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            formats: app,dmg
+          - os: windows-latest
+            formats: nsis
+          - os: ubuntu-latest
+            formats: deb,appimage
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # rustup auto-installs the toolchain pinned in rust-toolchain.toml.
+      - name: Install Rust (pinned by rust-toolchain.toml)
+        run: cargo --version
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Iced (x11/wayland) + sqlx native-tls need these on Linux.
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libudev-dev
+
+      - name: Install NSIS (Windows installer tool)
+        if: runner.os == 'Windows'
+        run: choco install -y nsis
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Build release binary
+        run: cargo build --release -p grid-app
+
+      - name: Package installers
+        env:
+          # AppImage tooling runs without FUSE on CI runners.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager --release --packages grid-app --formats ${{ matrix.formats }}
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: grid-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            target/release/bundle/
+            target/release/*.dmg
+            target/release/*.exe
+            target/release/*.msi
+            target/release/*.deb
+            target/release/*.AppImage
+
+  publish:
+    name: Publish GitHub Release
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Download installer artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: grid-*
+          merge-multiple: true
+          path: artifacts
+
+      - name: Extract changelog section and checksums
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          python3 - "$version" <<'PY'
+          import re, sys
+          version = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.M | re.S)
+          if not m:
+              sys.exit(f"CHANGELOG.md has no section for {version}; refusing to publish")
+          open("release-notes.md", "w", encoding="utf-8").write(m.group(1).strip() + "\n")
+          PY
+          # Flatten installer files only (bundle/ also contains the macOS .app
+          # directory tree, which must not go into checksums or the release).
+          mkdir -p release-assets
+          find artifacts -type f \( -iname '*.dmg' -o -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.AppImage' \) -exec cp {} release-assets/ \;
+          test -n "$(ls -A release-assets)" || { echo "no installer files found"; exit 1; }
+          (cd release-assets && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -la release-assets
+
+      - name: Create or update the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          args=(--title "Grid $GITHUB_REF_NAME" --notes-file release-notes.md)
+          case "$GITHUB_REF_NAME" in
+            *-*) args+=(--prerelease) ;;
+          esac
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${args[@]}" release-assets/*
+          fi
