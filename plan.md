@@ -497,7 +497,7 @@ Tasks:
 
 ### Phase 7 — Polish, packaging, cutover
 
-**Status:** `[x]` complete 2026-12-25 (macOS gate verified locally incl. packaged `.app`/DMG; first remote Windows/Linux CI run pending push — see gate evidence)
+**Status:** `[x]` complete 2026-12-25 (macOS gate verified locally incl. packaged `.app`/DMG; first remote CI run 51733297089 green on all three OS — see gate evidence)
 **Estimate:** 4–5 days
 **Goal:** ship the native app and retire the Flutter app.
 
@@ -507,7 +507,7 @@ Tasks:
 - [x] Window state persistence, min size, launch maximize, about dialog. (`settings.json` beside `profiles.json`: size/maximized restored at launch (defaults 1280×800 maximized), min 960×600, atomic + 600 ms-debounced saves; About dialog via Help menu.)
 - [x] In-window menu (File/Edit/View/Help); optional `muda` native menu if time allows. (Menu + dropdowns shipped wired to existing messages incl. Cmd/Ctrl+Q; `muda` deferred per D23.)
 - [x] App icons, bundle identifiers, version metadata. (`assets/icons/app-icon.png` source; generated `grid.icns` via `sips`+`iconutil`, `grid.ico` via PNG-entry ICO writer; bundle id `com.baumkuchenn.grid`, min macOS 11.0 in packager metadata.)
-- [x] `cargo-packager` config: macOS `.dmg`, Windows `.msi`/NSIS, Linux `.deb`/AppImage. (Metadata in `crates/grid-app/Cargo.toml`; macOS `app,dmg` proven locally — 11 MB DMG with correct id/version/icon; Windows NSIS and Linux deb/AppImage are produced by the release workflow per-OS, first run pending push.)
+- [x] `cargo-packager` config: macOS `.dmg`, Windows `.msi`/NSIS, Linux `.deb`/AppImage. (Metadata in `crates/grid-app/Cargo.toml`; macOS `app,dmg` proven locally — 11 MB DMG with correct id/version/icon; Windows NSIS and Linux deb/AppImage are produced by the release workflow per-OS, first run pending a v* tag.)
 - [x] CI matrix: fmt, clippy, test, build on macOS/Windows/Linux; release artifacts; signing/notarization docs (secrets not committed). (`.github/workflows/ci.yml` + tag-triggered `release.yml`; unsigned until signing secrets exist — required secrets documented in the workflow header.)
 - [x] Performance pass: profile startup, first frame, table scroll; record numbers. (Release macOS arm64: binary 15,611,264 B / 15.61 MB, idle RSS ~100 MB after 10 s, first frame 197–250 ms warm (779–934 ms on first launch after build); packaged app smoke ~99.6 MB RSS. GUI table-scroll timing still visual-only — see §9.)
 - [x] Final QA matrix (see §8) on all three OS. (macOS: unit + MySQL integration + tiny-skia check + isolated-HOME boot and packaged-app smoke all pass. Windows/Linux GUI QA deferred to first CI/release evidence — no local toolchain and no GitHub auth in the session.)
@@ -665,4 +665,4 @@ Before ending a session:
 - [x] `AGENTS.md` updated if commands/paths/status changed.
 - [x] No Flutter/FRB files deleted before Phase 7. (Phase 7 cutover done 2026-12-25 after `flutter-final` tag.)
 - [x] `git status` reviewed; no build artifacts or secrets staged.
-- [x] If blocked: phase marked `[!]`, blocker written, options listed. (Remote CI confirmation pending push — recorded under Open gate / Next action.)
+- [x] If blocked: phase marked `[!]`, blocker written, options listed. (Remote CI green 2026-12-25, run 51733297089 — recorded under Open gate / Next action.)
