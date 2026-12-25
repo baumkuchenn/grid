@@ -138,7 +138,7 @@ jobs:
           mkdir -p release-assets
           find artifacts -type f \( -iname '*.dmg' -o -iname '*.exe' -o -iname '*.msi' -o -iname '*.deb' -o -iname '*.AppImage' \) -exec cp {} release-assets/ \;
           test -n "$(ls -A release-assets)" || { echo "no installer files found"; exit 1; }
-          (cd release-assets && find . -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          (cd release-assets && find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -la release-assets
 
       - name: Create or update the GitHub Release
