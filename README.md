@@ -74,7 +74,7 @@ Manual smoke tests without touching real profiles: run with an isolated `HOME` p
 - Profiles: `profiles.json` in the platform config dir (`ProjectDirs::from("", "Grid", "Grid")`) — id/name/host/port/user/database only, **never passwords**. Atomic writes; a corrupt file is surfaced, never overwritten.
 - Passwords: OS keyring service `Grid`, account = profile id. No plaintext fallback if the keyring is unavailable.
 - Window settings: `settings.json` next to `profiles.json` (window size/maximized restored on launch).
-- Full migration history and design decisions: [`plan.md`](plan.md). Agent/contributor conventions: [`AGENTS.md`](AGENTS.md).
+- Roadmap and design decisions: [`plan.md`](plan.md). Full Flutter→Iced migration history (Phases 0–7): [`docs/migration-archive-2026-12-25.md`](docs/migration-archive-2026-12-25.md). Agent/contributor conventions: [`AGENTS.md`](AGENTS.md).
 
 ## Packaging & releases
 
