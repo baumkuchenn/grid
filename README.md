@@ -39,7 +39,7 @@ Rules that keep the core reusable: `grid-core` has no UI dependencies; the UI ne
 
 ## Prerequisites
 
-- Rust stable (**1.88+**; workspace `rust-version = "1.88"`), via [rustup](https://rustup.rs)
+- Rust **1.90.0**, pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it automatically; the pin tracks the oldest toolchain satisfying the committed `Cargo.lock`, whose dependencies require more than the workspace MSRV `rust-version = "1.88"`), via [rustup](https://rustup.rs)
 - A MySQL 8+ server to connect to (local development servers on `127.0.0.1` recommended)
 
 Linux build dependencies (Iced x11/wayland + sqlx native-tls):
@@ -88,9 +88,15 @@ cargo packager --release --packages grid-app --formats nsis         # Windows (.
 cargo packager --release --packages grid-app --formats deb,appimage # Linux
 ```
 
-CI (`.github/workflows/ci.yml`) runs fmt/clippy/test/release-build on macOS, Windows, and Linux for every push/PR. Tagging `vX.Y.Z` triggers `.github/workflows/release.yml`, which packages installers on all three OSes and uploads them as artifacts.
+CI (`.github/workflows/ci.yml`) runs fmt/clippy/test/release-build on macOS, Windows, and Linux for every push/PR. Tagging `vX.Y.Z` triggers `.github/workflows/release.yml`, which packages installers on all three OSes and publishes a GitHub Release with the installers, `SHA256SUMS.txt`, and the matching [`CHANGELOG.md`](CHANGELOG.md) section as release notes.
 
-**Signing status:** release artifacts are currently **unsigned** (no code-signing/notarization secrets are configured). The release workflow documents the secrets to add when signing is set up; see the header comment in `.github/workflows/release.yml`.
+**Signing status:** release artifacts are currently **unsigned** (no code-signing/notarization secrets are configured) — verify them against the release's `SHA256SUMS.txt`. The release workflow documents the secrets to add when signing is set up; see the header comment in `.github/workflows/release.yml`.
+
+## Branching & legacy Flutter
+
+Development is trunk-based on protected `main` with short-lived `feat/*` / `fix/*` / `chore/*` branches merged via PR; releases are SemVer tags from `main`. The full model (branch rules, Conventional Commits, release process, and the ruleset definitions in `.github/rulesets/`) is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
+The retired Flutter app is preserved, unsupported, on the **`archive/flutter`** branch (the pure pre-migration Flutter tree), with the `flutter-final` tag as an additional snapshot of the last state before the Flutter files were removed.
 
 ## Performance (macOS arm64, release, wgpu)
 
