@@ -26,7 +26,7 @@ iced = { version = "=0.14.0", default-features = false, features = [
 ] }
 iced_table = "=0.14.0"
 iced-code-editor = "=0.8.0"
-rfd = "0.17.2"
+rfd = "0.18.0"
 
 # Async
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
