@@ -64,10 +64,30 @@ jobs:
         run: cargo build --release -p grid-app
 
       - name: Package installers
+        shell: bash
         env:
           # AppImage tooling runs without FUSE on CI runners.
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: cargo packager --release --packages grid-app --formats ${{ matrix.formats }}
+        run: |
+          if cargo packager --release --packages grid-app --formats ${{ matrix.formats }}; then
+            exit 0
+          fi
+          rc=$?
+          # Workaround for cargo-packager#533: the packager caches AppRun with
+          # mode 0764, so the copy in the AppDir ends up 0744 (umask 0022) and
+          # current appimagetool rejects it (requires >= 0755). On Linux only,
+          # chmod the cached AppRun to 0755 and retry just the AppImage format;
+          # a failing retry fails the step, and a missing .deb is an error.
+          if [ "${{ matrix.os }}" != "ubuntu-latest" ]; then
+            exit "$rc"
+          fi
+          cache_file="$(ls "$HOME"/.cache/.cargo-packager/AppImage/AppRun-* 2>/dev/null | head -1)"
+          if [ -z "$cache_file" ]; then
+            exit "$rc"
+          fi
+          chmod 755 "$cache_file"
+          cargo packager --release --packages grid-app --formats appimage
+          ls target/release/*.deb
 
       - name: Upload release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
