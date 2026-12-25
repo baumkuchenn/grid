@@ -162,7 +162,9 @@ async fn run_query_inner(
 ) -> CoreResult<QueryResult> {
     let started = Instant::now();
     let mut collected = Collected::default();
-    let mut stream = sqlx::query(sql).fetch_many(pool);
+    // Audited dynamic SQL: arbitrary editor SQL is intentional here, and all
+    // builder-generated SQL escapes identifiers/literals in `sql::*`.
+    let mut stream = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_many(pool);
 
     if let Some(cancel) = cancel.as_mut() {
         if *cancel.borrow() || cancel.is_closed() {
@@ -211,7 +213,10 @@ pub async fn execute_action(pool: &MySqlPool, sql: &str, disable_fk: bool) -> Co
             .await?;
     }
 
-    let result = sqlx::query(sql).execute(&mut *conn).await;
+    // Audited dynamic SQL: see `run_query_inner`.
+    let result = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut *conn)
+        .await;
 
     if disable_fk {
         let restore = sqlx::query("SET FOREIGN_KEY_CHECKS=1")

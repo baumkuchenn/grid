@@ -70,7 +70,11 @@ pub async fn run_table_page(pool: &MySqlPool, request: &PageRequest) -> CoreResu
         request.offset,
     );
 
-    let count_row = sqlx::query(&sql.count_query).fetch_one(pool).await?;
+    // Audited dynamic SQL: built by `build_table_page_sql` (quoted identifiers,
+    // escaped literals; see `sql::table_page` tests).
+    let count_row = sqlx::query(sqlx::AssertSqlSafe(sql.count_query.clone()))
+        .fetch_one(pool)
+        .await?;
     let total_rows = count_row
         .try_get::<i64, usize>(0)
         .or_else(|_| count_row.try_get::<u64, usize>(0).map(|value| value as i64))
