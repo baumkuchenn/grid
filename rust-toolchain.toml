@@ -1,8 +1,9 @@
-# Pinned toolchain: 1.90.0 is the oldest release that builds the committed
-# Cargo.lock (a few locked deps raised their MSRV above the workspace
-# `rust-version = "1.88"`). Bump deliberately, after a green build.
+# Pinned toolchain: 1.94.0 — the oldest release satisfying the committed
+# Cargo.lock after the sqlx 0.9.1 / rfd 0.18 upgrades (sqlx 0.9.1 requires
+# Rust 1.94, rfd 0.18 requires 1.92; several other locked deps also sit above
+# the workspace `rust-version = "1.88"`). Bump deliberately, after a green build.
 # rustup installs this automatically on the first cargo/rustc invocation.
 [toolchain]
-channel = "1.90.0"
+channel = "1.94.0"
 components = ["rustfmt", "clippy"]
 profile = "minimal"

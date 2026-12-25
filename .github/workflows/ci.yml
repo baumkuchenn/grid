@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # rustup auto-installs the toolchain pinned in rust-toolchain.toml
-      # (1.90.0; see rust-toolchain.toml) on the first cargo invocation.
+      # (1.94.0; see rust-toolchain.toml) on the first cargo invocation.
       - name: Install Rust (pinned by rust-toolchain.toml)
         run: cargo --version
 

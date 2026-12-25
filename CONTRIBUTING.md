@@ -41,7 +41,7 @@ supported; see `SECURITY.md`.
 
 ## Local checks (toolchain is pinned)
 
-`rust-toolchain.toml` pins Rust **1.90.0** (the oldest toolchain that builds the committed `Cargo.lock` — several locked dependencies raised their MSRV above the workspace `rust-version = "1.88"`; bump the pin deliberately after a green build) with `rustfmt`
+`rust-toolchain.toml` pins Rust **1.94.0** (the oldest toolchain that builds the committed `Cargo.lock` — sqlx 0.9.1 requires Rust 1.94, and several locked dependencies sit above the workspace `rust-version = "1.88"`; bump the pin deliberately after a green build) with `rustfmt`
 and `clippy`; rustup installs it automatically on the first `cargo` command.
 
 ```bash

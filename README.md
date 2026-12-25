@@ -39,7 +39,7 @@ Rules that keep the core reusable: `grid-core` has no UI dependencies; the UI ne
 
 ## Prerequisites
 
-- Rust **1.90.0**, pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it automatically; the pin tracks the oldest toolchain satisfying the committed `Cargo.lock`, whose dependencies require more than the workspace MSRV `rust-version = "1.88"`), via [rustup](https://rustup.rs)
+- Rust **1.94.0**, pinned in [`rust-toolchain.toml`](rust-toolchain.toml) (rustup installs it automatically; the pin tracks the oldest toolchain satisfying the committed `Cargo.lock` — sqlx 0.9.1 requires Rust 1.94 — whose dependencies require more than the workspace MSRV `rust-version = "1.88"`), via [rustup](https://rustup.rs)
 - A MySQL 8+ server to connect to (local development servers on `127.0.0.1` recommended)
 
 Linux build dependencies (Iced x11/wayland + sqlx native-tls):
