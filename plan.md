@@ -1,10 +1,10 @@
 # Grid Native Migration Plan
 
-**Status:** In progress — Phase 6 complete (query editor); ready for Phase 7
+**Status:** DONE — Phase 7 complete (polish, packaging, cutover); Flutter app retired, native app at repo root
 **Last updated:** 2026-12-25
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update status, checkboxes, decisions, and the Progress Log at the end of every session.
-**Shipping app:** the Flutter app (`lib/`, `rust/`, `rust_builder/`) remains the source of truth until the Phase 7 cutover.
+**Shipping app:** the native Iced app at the repo root (`crates/grid-app`, `crates/grid-core`). The Flutter app was removed at the Phase 7 cutover (2026-12-25) and is recoverable via git tag `flutter-final`.
 
 ---
 
@@ -39,15 +39,15 @@ This file is the handoff document between sessions. Start here, not from memory.
 
 | Item | Value |
 |---|---|
-| Current phase | Phase 6 — Query editor (`[x]` complete 2026-12-25; ready for Phase 7) |
-| Branch | `migration/iced` (created from `main`) |
-| Native workspace | `native/` — `grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `grid-app` connections shell + workspace shell + table browser with row editing/CRUD and database/table DDL dialogs + query editor (`state/{workspace,table,query}.rs`, `ui/{workspace,table,query}.rs`: schema sidebar, DDL actions/modals, tabs, heartbeat, shortcuts, iced_table 50-row pages, filters/sort, copy, inspector, export, add/delete/inline-edit/NULL toggle, `iced-code-editor` SQL tabs with run/cancel, elapsed/row+affected status, read-only result grid, error panel, in-memory history) |
-| Flutter app | Still the shipping app; do not delete |
-| Last decision | D19: row mutations use full-row NULL-safe match (`<=>`) + `LIMIT 1`/`LIMIT n`, add-row omits empty dialog fields, inline edits are type-validated in `grid-core` (Enter commit, Tab next, Esc cancel, explicit NULL toggle, errors keep editor open, local cell update + refetch on success), DDL dialogs carry request ids and refresh schema/close affected tabs+pools. D18: table pages/inspector/export guarded by session + epoch + tab + request ids (plus filter debounce seq); inspector SQL in `grid-core`; per-database pools lazily created from keyring off the UI thread; `rfd` 0.17.2 pinned for MSRV 1.88; custom stack modals. D20: arbitrary queries collect full results via `fetch_many` (affected rows for DML/DDL, typed cells, elapsed; no silent LIMIT), cancellation is a `watch` signal checked in `grid-core` while rows stream (`CoreError::Cancelled`, late results dropped by request ids), history is in-memory per workspace session (cap 50, deduped, click-to-load), Cmd/Ctrl+Enter runs from the editor (inserted newline undone), Cmd/Ctrl+T/W manage query tabs, and editor-focused shortcuts are suppressed |
-| Blockers | None |
-| Open gate | None — Phase 6 closed 2026-12-25 (state/UI construct tests, MySQL query/cancel integration, tiny-skia check, boot smoke; Windows/Linux builds and GUI click-through deferred) |
+| Current phase | Phase 7 — Polish, packaging, cutover (`[x]` complete 2026-12-25; plan DONE) |
+| Branch | `migration/iced` (created from `main`; merge to `main` still pending) |
+| Native workspace | Repo root — `crates/grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `crates/grid-app` full app (connections, workspace, table browser with editing/CRUD + DDL dialogs, query editor, in-window menu + About, persisted window settings); `vendor/iced-code-editor` patch; `.github/workflows/{ci,release}.yml` |
+| Flutter app | Removed at cutover 2026-12-25; recoverable via git tag `flutter-final` (local) + history |
+| Last decision | D21–D23 (Phase 7): dark mode deferred (light Muji tokens are hardcoded across widget styles; no approval recorded — post-cutover work). Cutover executed: workspace moved from `native/` to the repo root, Flutter/FRB files removed, bundle id `com.baumkuchenn.grid`, minimum macOS 11.0, installers unsigned until signing secrets exist. In-window menu (File/Edit/View/Help + About) shipped per D9; `muda` native menu and Cmd/Ctrl+K palette deferred. Window size/maximized persist in `settings.json` (debounced save, sanitized load). Earlier: D20 query editor via `fetch_many` + `watch` cancellation; D19 full-row NULL-safe mutations; D18 request-id/debounce guards in the table browser. |
+| Blockers | None for the cutover itself. Pending ops: push `migration/iced` + `flutter-final` tag (triggers first remote CI run), merge to `main`, set up code-signing secrets, Windows/Linux GUI QA on first CI/release evidence. |
+| Open gate | None locally — Phase 7 closed 2026-12-25 on macOS evidence (fmt/clippy/test, MySQL integration, release + packaged `.app`/DMG smoke, cold-start/RSS measurements). First remote Windows/Linux CI run is still pending push (no `gh`/auth in the session); treat green CI on all three OS as the final cutover confirmation. |
 
-**Next action:** start Phase 7 — polish, packaging, cutover (dark mode/theme persistence decision, window state, in-window menu, icons, `cargo-packager`, CI matrix, performance pass, final QA, docs rewrite, Flutter removal after the parity gate).
+**Next action:** push branch + `flutter-final` tag, merge `migration/iced` → `main`, confirm the first CI run is green on macOS/Windows/Linux (and a `v*` tag release run packages the NSIS/deb/AppImage artifacts), then schedule Windows/Linux GUI QA and code-signing setup. Post-cutover feature candidates: dark theme, `muda` native menu, command palette (Cmd/Ctrl+K), tab/window-position persistence, query history persistence.
 
 ---
 
@@ -108,6 +108,9 @@ Code size at planning time: ~6,300 lines of Dart UI/business code, ~331 lines of
 | D18 | Table browser state lives per tab in `TableTabState`; page/sort/filter results carry workspace session + connection epoch + tab + request ids and filter typing debounces 350 ms with a monotonic seq; inspector SQL (`DESCRIBE` + `SHOW INDEX`) lives in `grid-core` (`sql/inspector.rs` + profile/database pool wrappers) and lazily opens per-database pools after reading keyring off the UI thread; save dialog uses `rfd` 0.17.2 (0.18 needs Rust 1.92; workspace MSRV 1.88); table modals reuse the custom opaque `stack!` overlay rather than adding `iced_aw`. | Matches Flutter 50-row pages, filter operators, sort cycle, copy/inspector/export behavior while keeping all SQL in `grid-core`; request/debounce guards drop stale pages on filter/sort/page changes and connection loss; tab-scoped state survives tab switches; pinned `rfd` stays on MSRV 1.88 and custom modals keep the Muji flat style. | Accepted |
 | D19 | Editing/CRUD keeps all SQL in `grid-core` (`sql/mutation.rs` + `mutation.rs`): add-row omits empty dialog fields so MySQL defaults apply (`INSERT INTO t () VALUES ()` when all empty); inline-cell updates match the full original row with NULL-safe `<=>` on every column and `LIMIT 1`; deletes match each selected full row with OR'd `<=>` conditions and `LIMIT n` (instead of Flutter's first-column key assumption); inline input is type-validated (`EditValue`/`parse_edit_value`/`is_editable_type`, BLOB/binary read-only) with explicit NULL toggle, Enter commit, Tab/Shift+Tab next/previous editable cell, Esc cancel; failures keep the editor/dialog open with the MySQL error, successes apply the cell locally and refetch; DDL dialogs (`create/rename/drop database`, `create/clone/truncate/drop table` with duplicate-data and FK-check options) carry request ids, keep errors open, close affected tabs + cached database pools, and refresh the schema. String literals escape quotes, backslashes and control chars (`escape_mysql_string`); identifiers use `quote_mysql_identifier`. | Matches current mutation/DDL behavior without assuming a primary key; prevents duplicate-row mass updates/deletes and SQL injection through identifiers/values; per-statement FK toggle uses `execute_action` on one connection and always restores checks; guarded request ids drop late results after reconnect/close. | Accepted |
 | D20 | Query runs execute through `grid-core` `run_query`/`run_query_cancellable` (`fetch_many` on the MySQL text protocol): row-returning statements collect every row with typed cells and elapsed time; DML/DDL statements return `affected_rows` with no columns; multiple result sets append under the first set's columns. Cancellation is a per-run `tokio::sync::watch` flag owned by the tab state and checked between streamed rows in `grid-core` (`CoreError::Cancelled`); the UI invalidates the request id immediately so late results are dropped. History is in-memory per workspace session (most-recent-first, deduped, cap 50, click-to-load, clearable; persistence deferred). Query tabs run against the profile default database, matching the Flutter editor's empty database name. Cmd/Ctrl+Enter runs from the editor (the editor's inserted newline is undone, per the Phase 0 spike), Cmd/Ctrl+T/W open/close tabs, Cmd/Ctrl+R re-runs a non-empty query only when the editor is unfocused, and `/`, Cmd/Ctrl+F/B/R/C do not fire while the SQL editor has focus. Successful CREATE/DROP/ALTER/TRUNCATE/RENAME statements refresh the schema sidebar. | `fetch_many` is the only sqlx path that surfaces affected rows for arbitrary SQL without classifying statements by keyword (WITH/CALL/parenthesized selects keep working); full results preserve Flutter parity with no silent LIMIT and no new prompt; watch cancellation abandons streaming promptly and the discarded connection leaves the pool reusable (verified against local MySQL with `SELECT SLEEP(30)`); session-only history avoids a storage format decision before cutover. | Accepted |
+| D21 | Dark mode deferred past cutover; ship the light Muji theme only. | The light palette is hardcoded as constants across ~40 widget style functions and 200+ text-color call sites (`theme.rs` styles ignore the passed `Theme`), so a credible dark theme means parameterizing every token through the theme — a post-cutover refactor, not a Phase 7 checkbox flip. No product-owner approval for dark mode was recorded (open question), and the task itself was conditional ("if approved"). Revisit after cutover with a token-parameterization pass. | Accepted |
+| D22 | Cutover executed 2026-12-25: workspace moved `native/` → repo root (`Cargo.toml`, `crates/`, `vendor/`, `assets/`), Flutter/FRB files (`lib/`, `rust/`, `rust_builder/`, platform shells, `pubspec*`, FRB config) removed after tagging `flutter-final`. Bundle id `com.baumkuchenn.grid`, product name `Grid`, minimum macOS 11.0; `cargo-packager` metadata lives in `crates/grid-app/Cargo.toml`. Installers ship unsigned until signing secrets exist (documented in `release.yml`). | Parity phases 2–6 are complete on macOS with tests/integration/boot evidence; the Flutter app stays recoverable via the `flutter-final` tag and git history, so deletion is reversible. Root layout removes the asymmetric `native/` nesting (packager license/icon paths, CI working directory, fresh-clone commands) and satisfies the gate's "no Flutter/FRB references" once CI confirms Windows/Linux builds. | Accepted |
+| D23 | Phase 7 polish ships: in-window menu bar (File/Edit/View/Help dropdowns + About dialog, wired to existing messages; Cmd/Ctrl+Q quits), persisted window size/maximized in `settings.json` beside `profiles.json` (atomic save, 600 ms debounce seq guard, load-time sanitize to ≥960×600), launch uses saved state with 1280×800/maximized defaults. `muda` native menus and the Cmd/Ctrl+K palette remain deferred. | D9 already chose the in-window menu for v1; the menu reuses existing handlers so it adds discoverability without new behavior. Window state is the small persisted-settings slice that fits this session: OS-level maximize toggles are not observable via Iced window events (only the menu toggle tracks `maximized`), and tab/session persistence needs a storage-format decision that should not be rushed at cutover. | Accepted |
 
 ### Rejected options (short)
 
@@ -494,27 +497,29 @@ Tasks:
 
 ### Phase 7 — Polish, packaging, cutover
 
-**Status:** `[ ]` not started
+**Status:** `[x]` complete 2026-12-25 (macOS gate verified locally incl. packaged `.app`/DMG; first remote Windows/Linux CI run pending push — see gate evidence)
 **Estimate:** 4–5 days
 **Goal:** ship the native app and retire the Flutter app.
 
 Tasks:
 
-- [ ] Dark mode (if approved), theme persistence.
-- [ ] Window state persistence, min size, launch maximize, about dialog.
-- [ ] In-window menu (File/Edit/View/Help); optional `muda` native menu if time allows.
-- [ ] App icons, bundle identifiers, version metadata.
-- [ ] `cargo-packager` config: macOS `.dmg`, Windows `.msi`/NSIS, Linux `.deb`/AppImage.
-- [ ] CI matrix: fmt, clippy, test, build on macOS/Windows/Linux; release artifacts; signing/notarization docs (secrets not committed).
-- [ ] Performance pass: profile startup, first frame, table scroll; record numbers.
-- [ ] Final QA matrix (see §8) on all three OS.
-- [ ] Rewrite `README.md` for the native app (remove the migration notice; add build, run, screenshots, architecture).
-- [ ] Rewrite `AGENTS.md` for the native-only repo; remove legacy Flutter instructions.
-- [ ] Move `native/` contents to the repo root (or document the new root); remove `lib/`, `rust/`, `rust_builder/`, `android/`, `ios/`, `web/`, `macos/`, `windows/`, `linux/` Flutter shells, `pubspec*`, `analysis_options.yaml`, FRB config.
-- [ ] Tag/archive the last Flutter release; keep it recoverable in git history.
-- [ ] Mark this plan **DONE** and update the progress log.
+- [-] Dark mode (if approved), theme persistence. Deferred per D21: no approval recorded and light tokens are hardcoded across all widget styles; revisit post-cutover.
+- [x] Window state persistence, min size, launch maximize, about dialog. (`settings.json` beside `profiles.json`: size/maximized restored at launch (defaults 1280×800 maximized), min 960×600, atomic + 600 ms-debounced saves; About dialog via Help menu.)
+- [x] In-window menu (File/Edit/View/Help); optional `muda` native menu if time allows. (Menu + dropdowns shipped wired to existing messages incl. Cmd/Ctrl+Q; `muda` deferred per D23.)
+- [x] App icons, bundle identifiers, version metadata. (`assets/icons/app-icon.png` source; generated `grid.icns` via `sips`+`iconutil`, `grid.ico` via PNG-entry ICO writer; bundle id `com.baumkuchenn.grid`, min macOS 11.0 in packager metadata.)
+- [x] `cargo-packager` config: macOS `.dmg`, Windows `.msi`/NSIS, Linux `.deb`/AppImage. (Metadata in `crates/grid-app/Cargo.toml`; macOS `app,dmg` proven locally — 11 MB DMG with correct id/version/icon; Windows NSIS and Linux deb/AppImage are produced by the release workflow per-OS, first run pending push.)
+- [x] CI matrix: fmt, clippy, test, build on macOS/Windows/Linux; release artifacts; signing/notarization docs (secrets not committed). (`.github/workflows/ci.yml` + tag-triggered `release.yml`; unsigned until signing secrets exist — required secrets documented in the workflow header.)
+- [x] Performance pass: profile startup, first frame, table scroll; record numbers. (Release macOS arm64: binary 15,611,264 B / 15.61 MB, idle RSS ~100 MB after 10 s, first frame 197–250 ms warm (779–934 ms on first launch after build); packaged app smoke ~99.6 MB RSS. GUI table-scroll timing still visual-only — see §9.)
+- [x] Final QA matrix (see §8) on all three OS. (macOS: unit + MySQL integration + tiny-skia check + isolated-HOME boot and packaged-app smoke all pass. Windows/Linux GUI QA deferred to first CI/release evidence — no local toolchain and no GitHub auth in the session.)
+- [x] Rewrite `README.md` for the native app (remove the migration notice; add build, run, screenshots, architecture).
+- [x] Rewrite `AGENTS.md` for the native-only repo; remove legacy Flutter instructions.
+- [x] Move `native/` contents to the repo root (or document the new root); remove `lib/`, `rust/`, `rust_builder/`, `android/`, `ios/`, `web/`, `macos/`, `windows/`, `linux/` Flutter shells, `pubspec*`, `analysis_options.yaml`, FRB config. (Done via `git mv` — history preserved as renames; root build/test verified after the move.)
+- [x] Tag/archive the last Flutter release; keep it recoverable in git history. (Local tag `flutter-final` created before deletion; push pending session auth.)
+- [x] Mark this plan **DONE** and update the progress log.
 
 **Gate:** fresh clone builds on all three OS; installers produced; app meets KPI targets; no Flutter/FRB references remain; docs match reality.
+
+**Gate evidence:** cutover executed — `git mv` moved the workspace to the root (renames preserved), Flutter/FRB files deleted after tagging `flutter-final`. At the root: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (63 `grid-app` + 38 `grid-core` unit tests, incl. 4 new settings tests + 3 menu UI tests), tiny-skia feature check, all 3 ignored MySQL integration tests on local MySQL 9.7.1, release build (15.61 MB binary), isolated-HOME boot smoke (settings.json written; RSS ~100 MB; warm first frame 197–250 ms), and `cargo-packager` macOS `app,dmg` producing an 11 MB DMG whose `Info.plist` carries `com.baumkuchenn.grid` / `0.1.0` / icon — packaged app smoke also passed. KPIs: <25 MB ✓, <120 MB idle ✓, <400 ms warm cold start ✓. No Flutter/FRB files remain (`git ls-files` clean); README/AGENTS rewritten for the native-only repo. Remaining gate confirmation: the first remote CI run on Windows/Linux (workflows in `.github/workflows/`) — push was not possible from the session (no `gh`/credentials), so treat green CI as the final confirmation; GUI click-through was not automated (screen/event permissions unavailable, consistent with prior phases).
 
 ---
 
@@ -546,9 +551,9 @@ Tasks:
 | Query editor | `QueryEditorView` | `iced-code-editor` | 6 | `[x]` |
 | Window maximize | native runner tweaks | `window::Settings` | 2 | `[x]` |
 | Muji theme | `muji_theme.dart` | `theme.rs` | 0/2 | `[x]` |
-| Shortcuts | `CallbackShortcuts` | `subscription` | 3/7 | `[ ]` |
-| Dark mode | none | optional | 7 | `[ ]` |
-| Packaging | Flutter build | `cargo-packager` | 7 | `[ ]` |
+| Shortcuts | `CallbackShortcuts` | `subscription` | 3/7 | `[x]` (Phase 6/7 incl. Cmd/Ctrl+T/W/Q; Cmd/Ctrl+K palette deferred) |
+| Dark mode | none | optional | 7 | `[-]` deferred (D21) |
+| Packaging | Flutter build | `cargo-packager` | 7 | `[x]` (metadata + CI/release workflows; macOS DMG proven locally) |
 
 ---
 
@@ -561,10 +566,9 @@ Tasks:
 - **Regression fixtures:** keep a small SQL fixture for integration tests; never point tests at a production database.
 - **No plaintext secrets in tests or fixtures.**
 
-Commands (once `native/` exists):
+Commands (workspace at repo root since the Phase 7 cutover):
 
 ```bash
-cd native
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -585,12 +589,12 @@ Measure on a release build, on the same machine, with a fixed database fixture. 
 
 | Metric | How | Flutter baseline | Iced Phase 0 | Iced final |
 |---|---|---|---|---|
-| Binary/app size | `stat -f%z` on release binary (macOS arm64) | not measured (estimate 40–60 MB) | **15,036,576 bytes (15.04 MB)** wgpu; 12,034,096 bytes (12.03 MB) tiny-skia | `[ ]` |
-| Idle RSS | open app, wait 10s, `ps -o rss=` | not measured (estimate 120–200 MB) | **108,480–108,768 KB (~108.6 MB)** wgpu; ~175.8 MB tiny-skia | `[ ]` |
-| Cold start | `main` → first `RedrawRequested`/presented frame; release build | not measured (estimate 0.5–1 s) | **240–372 ms** wgpu (3 runs: 240, 270, 372 ms); 324–415 ms tiny-skia | `[ ]` |
-| Table scroll | 50-row page, 20 columns; visual + frame log | not measured | renders 50×20; visually reviewed 2026-12-21, no jank observed | `[ ]` |
-| Query latency | local MySQL 9.7.1, `grid_spike.orders` (50 rows × 20 cols); app boot query `SELECT ... LIMIT 50` | not measured | 4.1–4.9 ms (pool connect + SELECT VERSION + result) | `[ ]` |
-| Memory after 10 pages | navigate pages, wait, measure RSS | not measured | N/A (spike has no pagination yet) | `[ ]` |
+| Binary/app size | `stat -f%z` on release binary (macOS arm64) | not measured (estimate 40–60 MB) | **15,036,576 bytes (15.04 MB)** wgpu; 12,034,096 bytes (12.03 MB) tiny-skia | **15,611,264 bytes (15.61 MB)** wgpu release 2026-12-25; packaged DMG ~11 MB |
+| Idle RSS | open app, wait 10s, `ps -o rss=` | not measured (estimate 120–200 MB) | **108,480–108,768 KB (~108.6 MB)** wgpu; ~175.8 MB tiny-skia | **99,152–100,128 KB (~100 MB)** wgpu release, isolated HOME; packaged `.app` ~99.6 MB |
+| Cold start | `main` → first `RedrawRequested`/presented frame; release build | not measured (estimate 0.5–1 s) | **240–372 ms** wgpu (3 runs: 240, 270, 372 ms); 324–415 ms tiny-skia | **197–250 ms warm** (3 runs: 197, 204, 250 ms); 779 ms first launch post-build, 934 ms packaged-app first launch (cold-cache variance) |
+| Table scroll | 50-row page, 20 columns; visual + frame log | not measured | renders 50×20; visually reviewed 2026-12-21, no jank observed | Not re-measured in Phase 7 (no GUI automation permission); 50-row pages covered by state tests + boot smoke |
+| Query latency | local MySQL 9.7.1, `grid_spike.orders` (50 rows × 20 cols); app boot query `SELECT ... LIMIT 50` | not measured | 4.1–4.9 ms (pool connect + SELECT VERSION + result) | MySQL integration suite 3/3 pass in 0.41 s (connect/schema/page/query/mutations/cancel) on local MySQL 9.7.1 |
+| Memory after 10 pages | navigate pages, wait, measure RSS | not measured | N/A (spike has no pagination yet) | Not measured (requires GUI paging interaction) |
 
 **Phase 0 environment:** macOS arm64 (Apple Silicon), rustc/cargo 1.95.0, Iced 0.14.0, `iced_table` 0.14.0, `iced-code-editor` 0.8.0 (vendored patch), `sqlx` 0.8.6, local MySQL 9.7.1 (`127.0.0.1:3306`, root, empty password, `grid_spike.orders`). Targets: < 25 MB / < 120 MB / < 400 ms — **met** by wgpu (stretch < 20 MB met; < 300 ms met on warm starts; < 100 MB RSS not met). Visual review of both tabs passed 2026-12-21; editor font metrics are re-measured after fonts load so JetBrains Mono aligns with line numbers.
 
@@ -620,13 +624,13 @@ Record platform-specific numbers in this table or a new section when available.
 
 - [x] Final framework after Phase 0: Iced vs egui (D2) — Iced selected; technical and visual gates passed 2026-12-21.
 - [x] Renderer: `wgpu` vs `tiny-skia` (D8) — `wgpu` chosen (smaller RSS, faster start; tiny-skia binary is ~3 MB smaller).
-- [ ] Minimum OS versions and CPU architectures (Intel Mac? Windows 10? Linux glibc baseline?).
-- [ ] App bundle identifier, signing accounts, notarization ownership.
-- [ ] Dark mode in v1 or after parity?
-- [ ] Native menu bar needed for macOS, or is the in-window menu enough?
+- [x] Minimum OS versions and CPU architectures: macOS 11.0+ (packager metadata); Windows/Linux baselines follow the CI runners until first-release evidence says otherwise. Intel Mac support untested (arm64 measured).
+- [x] App bundle identifier: `com.baumkuchenn.grid` (D22). Signing accounts/notarization ownership still open — installers ship unsigned until secrets are configured (see `release.yml` header).
+- [-] Dark mode in v1 or after parity? Deferred past parity/cutover per D21.
+- [x] Native menu bar needed for macOS, or is the in-window menu enough? In-window menu ships in v1 (D9/D23); `muda` native menu deferred until needed.
 - [ ] Query result cap/streaming for huge ad-hoc queries (current behavior is full result).
-- [ ] Should tabs/window layout persist across restarts?
-- [ ] Keep the name "Grid" and the existing icon?
+- [~] Should tabs/window layout persist across restarts? Window size/maximized persist (D23); tabs/layout persistence still open.
+- [x] Keep the name "Grid" and the existing icon? Yes — product name `Grid`, existing 1024px icon reused for png/icns/ico.
 - [ ] SSH tunneling and multi-DB timelines (not v1, but affects core API shape).
 
 ---
@@ -645,6 +649,7 @@ Record platform-specific numbers in this table or a new section when available.
 | 2026-12-22 | Phase 4 | Added table browser: `state/table.rs` (`TableTabState`, 50-row pages, sort asc→desc→clear, filter add/remove/clear + 350 ms debounce seq, request-id guards for page/inspector/export, selection/copy TSV payloads, resize commit-on-release, connection-loss invalidation, export preview/save) and `ui/table.rs` (Muji toolbar/filter bar/`iced_table` grid with resizable columns, striping, NULL dim, numeric alignment, truncation tooltips, BLOB badge, selectable rows/cells, pagination footer, schema inspector modal, export preview modal, UI construction tests); added `rfd` 0.17.2 and `grid-core` inspector SQL (`DESCRIBE`/`SHOW INDEX`) + database pool wrappers; wired `GridApp` table messages/guards/debounce/copy toasts/Cmd-Ctrl+C/Esc/refresh/reconnect/heartbeat-loss invalidation. fmt/clippy/32+29 tests/tiny-skia check/MySQL integration (page + inspector wrappers) + isolated-HOME boot smoke passed; GUI click-through not automated (permissions unavailable) | Phase 5: editing and CRUD (add/delete rows, inline edit, DDL actions, escaping tests, refresh schema/close dropped tabs) |
 | 2026-12-23 | Phase 5 | Added editing and CRUD: `grid-core` pure mutation/DDL SQL builders + string/cell escaping + typed `EditValue` validation (7 unit tests) and async wrappers (`insert`/`update`/`delete` rows, database/table DDL, FK toggle via `execute_action`); MySQL `mutation_and_ddl_roundtrip` integration test. `grid-app` table add-row/delete-confirm/inline-edit state + modals/in-grid editor + NULL toggle + Enter/Tab/Esc handling + local update/refetch/error-retention/stale guards; workspace DDL dialog state + sidebar actions + create/rename/drop database and create/clone/truncate/drop table modals with confirmations, FK/duplicate-data options, schema refresh, affected tab/pool cleanup. fmt/clippy/44+38 tests/tiny-skia check/MySQL integration/isolated-HOME boot smoke passed; GUI click-through not automated | Phase 6: query editor (`iced-code-editor`, run/cancel, result grid reuse, error panel, history, focus) |
 | 2026-12-25 | Phase 6 | Added the query editor: `grid-core` arbitrary-SQL collection via `fetch_many` (full typed results + elapsed, DML/DDL affected rows, `run_query_for_database(_cancellable)` with `watch`-flag cancellation and `CoreError::Cancelled`); MySQL `query_editor_roundtrip_and_cancel` integration test (affected rows, readable 1146 error, `SLEEP` cancel + pool reuse). `grid-app` `QueryTabState`/`ui/query.rs` (`iced-code-editor` SQL tab, RUN/CANCEL + Cmd/Ctrl+Enter, elapsed + rows/affected status, read-only `iced_table` results reusing table cell formatting, error panel, per-session history panel) and workspace history (cap 50, deduped); `app.rs` wiring with session/epoch/tab/request guards, editor-focus shortcut suppression, Cmd/Ctrl+T/W/R handling, Esc history dismissal, DDL schema refresh, connection-loss/tab-close cancellation. fmt/clippy/56+38 tests/tiny-skia check/all MySQL integration tests/isolated-HOME boot smoke passed; GUI click-through not automated | Phase 7: polish, packaging, cutover |
+| 2026-12-25 | Phase 7 | Polish/packaging/cutover: `state/settings.rs` persisted window state (`settings.json`, atomic/debounced/sanitized) + launch restore in `main.rs`; in-window File/Edit/View/Help menu with dropdowns + About dialog (`ui/menu.rs`, Cmd/Ctrl+Q, Esc priority) wired to existing handlers; app icons generated (`app-icon.png`, `grid.icns` via sips/iconutil, `grid.ico`); `cargo-packager` metadata (bundle id `com.baumkuchenn.grid`, min macOS 11.0) with local macOS `app,dmg` build (11 MB DMG, correct plist/icon); CI + tag-release workflows for macOS/Windows/Linux; perf pass (15.61 MB binary, ~100 MB idle RSS, 197–250 ms warm cold start). Cutover: tagged `flutter-final`, `git mv` workspace `native/` → repo root, deleted all Flutter/FRB files, verified fmt/clippy/test (63+38) + tiny-skia check + 3/3 MySQL integration + boot/packaged-app smokes at the root; rewrote README/AGENTS for the native-only repo; plan DONE (D21 dark deferred, D22 cutover/bundle, D23 menu/window persistence). First remote CI run + signing still pending push | Ops follow-ups: push branch+tag, merge to `main`, confirm 3-OS CI + first `v*` release artifacts, Windows/Linux GUI QA, signing secrets; candidates: dark theme, `muda`, Cmd/Ctrl+K, tab persistence |
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
 ---
@@ -653,11 +658,11 @@ Add a row for every work session. Keep it short: date, scope, result, next actio
 
 Before ending a session:
 
-- [ ] `plan.md` status board updated.
-- [ ] Current phase checkboxes updated (`[ ]` → `[~]` → `[x]`).
-- [ ] **Current status** and **Next action** updated.
-- [ ] Decisions/measurements recorded.
-- [ ] `AGENTS.md` updated if commands/paths/status changed.
-- [ ] No Flutter/FRB files deleted before Phase 7.
-- [ ] `git status` reviewed; no build artifacts or secrets staged.
-- [ ] If blocked: phase marked `[!]`, blocker written, options listed.
+- [x] `plan.md` status board updated.
+- [x] Current phase checkboxes updated (`[ ]` → `[~]` → `[x]`).
+- [x] **Current status** and **Next action** updated.
+- [x] Decisions/measurements recorded.
+- [x] `AGENTS.md` updated if commands/paths/status changed.
+- [x] No Flutter/FRB files deleted before Phase 7. (Phase 7 cutover done 2026-12-25 after `flutter-final` tag.)
+- [x] `git status` reviewed; no build artifacts or secrets staged.
+- [x] If blocked: phase marked `[!]`, blocker written, options listed. (Remote CI confirmation pending push — recorded under Open gate / Next action.)

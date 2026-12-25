@@ -1,0 +1,51 @@
+[package]
+name = "grid-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Grid — native MySQL manager (Iced)"
+
+[features]
+default = ["renderer-wgpu"]
+renderer-wgpu = ["iced/wgpu"]
+renderer-tiny-skia = ["iced/tiny-skia"]
+
+[dependencies]
+grid-core.workspace = true
+
+iced.workspace = true
+iced_table.workspace = true
+iced-code-editor.workspace = true
+rfd.workspace = true
+
+tokio.workspace = true
+
+anyhow.workspace = true
+directories.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tempfile.workspace = true
+
+# cargo-packager bundle metadata (Phase 7). Paths are relative to this
+# package; the same relative layout holds before and after the cutover
+# move of the workspace to the repository root.
+[package.metadata.packager]
+product-name = "Grid"
+version = "0.1.0"
+identifier = "com.baumkuchenn.grid"
+description = "Grid - native MySQL manager (Iced)"
+icons = [
+    "../../assets/icons/grid.icns",
+    "../../assets/icons/grid.ico",
+    "../../assets/icons/app-icon.png",
+]
+license-file = "../../LICENSE"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"

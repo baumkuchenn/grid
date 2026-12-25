@@ -1,0 +1,77 @@
+name: Release
+
+# Triggered by version tags (e.g. v0.1.0). Builds installers with
+# cargo-packager on each OS and uploads them as workflow artifacts.
+#
+# Signing/notarization is intentionally NOT wired up yet: release builds
+# are unsigned. To enable later, add the platform secrets as repository
+# secrets (never commit them) and extend this workflow:
+#   macOS:  APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID, MACOS_CERTIFICATE,
+#           MACOS_CERTIFICATE_PWD  (codesign + notarize via cargo-packager
+#           [package.metadata.packager.macos] signing-identity)
+#   Windows: WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD
+#            ([package.metadata.packager.windows] certificate-thumbprint)
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    name: Package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            formats: app,dmg
+          - os: windows-latest
+            formats: nsis
+          - os: ubuntu-latest
+            formats: deb,appimage
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libudev-dev
+
+      - name: Install NSIS (Windows installer tool)
+        if: runner.os == 'Windows'
+        run: choco install -y nsis
+
+      - name: Install cargo-packager
+        run: cargo install cargo-packager --locked
+
+      - name: Build release binary
+        run: cargo build --release -p grid-app
+
+      - name: Package installers
+        env:
+          # AppImage tooling runs without FUSE on CI runners.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager --release --packages grid-app --formats ${{ matrix.formats }}
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: grid-${{ matrix.os }}
+          if-no-files-found: warn
+          path: |
+            target/release/bundle/
+            target/release/*.dmg
+            target/release/*.exe
+            target/release/*.msi
+            target/release/*.deb
+            target/release/*.AppImage

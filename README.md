@@ -1,125 +1,106 @@
 # Grid
 
-Grid is a minimalist, high-performance database manager built with Flutter and Rust. Heavily inspired by the Muji design philosophy, it strips away visual clutter to provide a calm, highly focused, and incredibly utilitarian workspace for database interaction.
+Grid is a minimalist, high-performance native desktop MySQL manager written in Rust with [Iced](https://iced.rs). It is heavily inspired by the Muji design philosophy: washi cream, sumi ink, muji red, hairline dividers, flat surfaces, no shadows — a calm, focused workspace without visual clutter.
 
-By leveraging Rust for the native core engine layer (`sqlx`) and Flutter Desktop for the reactive interface, Grid achieves zero-latency data streaming and an incredibly light memory footprint compared to traditional Electron-based database utilities.
-
-> **Migration in progress:** The shipping app is still built with Flutter and Rust. A Rust-native rewrite using Iced is being built under `native/` (not yet available). See [`plan.md`](plan.md) for status and roadmap.
+The UI (`grid-app`) is a thin Iced layer over a UI-agnostic Rust core (`grid-core`) built on `sqlx`/Tokio. All SQL — builders, escaping, mutations, DDL — lives in `grid-core` and is unit-tested there. Passwords are stored in the OS keyring (macOS Keychain, Windows Credential Manager, Linux Secret Service), never in config files.
 
 <p align="center">
   <img src="assets/connections.png" width="48%" alt="Grid Connections Page" />
   <img src="assets/workspaces.png" width="48%" alt="Grid Workspace Page" />
 </p>
 
-
-## ⚠️ Security Advisory & Disclaimer
-
-Grid is currently in active development. **Connection parameters, credentials, and network data streams are not yet fully optimized for production-grade security.** - **Intended Use:** This utility is primarily built and tested for running queries against local development environments (`localhost` / `127.0.0.1`).
-- **Risk Notice:** Connecting this client to remote, exposed, or production databases over public networks is done entirely **at your own risk**. 
-- **Future Roadmap:** End-to-end credential encryption, secure native keychain storage, and SSH tunneling integrations are planned for future optimization cycles.
-
-
 ## Features
 
-- **Stripped-back UI**: A warm, distraction-free environment utilizing structured whitespace, precise typography, and a deliberate absence of ornate borders or shadows.
-- **Native Execution Speed**: Powered by asynchronous Rust drivers for instantaneous connection handling and query execution.
-- **Efficient Memory Footprint**: Uses advanced native bridging to pass data arrays between the Rust core and Dart UI layer with minimal runtime overhead.
-- **Cross-Platform Foundation**: Compiles directly to native machine code on macOS, Windows, and Linux without bundling a heavy browser engine in the background.
-
+- **Connections**: list/search, create/edit/delete with connection testing, optional default database. Profiles are JSON in the platform config dir; passwords live in the OS keyring.
+- **Legacy import**: one-time, confirmation-gated import from the old plaintext `~/.grid_connections.json` (backs up the old file, moves passwords to the keyring, rewrites it without passwords).
+- **Workspace**: schema sidebar with search, expandable database/table tree, TBL/SQL tabs, 15-second connection heartbeat with offline banner and reconnect.
+- **Table browser**: 50-row server-side pages, sort (asc/desc/clear), 12 filter operators with debounce, copy cell/row/results as TSV, `DESCRIBE`/`SHOW INDEX` inspector, filter-SQL export preview + save dialog.
+- **Editing & CRUD**: inline cell editing (type-validated, NULL toggle, Enter commit, Tab/Shift+Tab navigation, Esc cancel), add row (empty fields omitted so MySQL defaults apply), delete selected rows with full-row NULL-safe matching, database/table DDL dialogs (create/rename/drop database; create/clone/truncate/drop table) with destructive confirmations.
+- **Query editor**: SQL syntax highlighting with line numbers, run (button or Cmd/Ctrl+Enter) and cancel, elapsed time + rows-returned/affected status, read-only result grid, readable MySQL error panel, in-memory per-session history.
+- **Keyboard-first**: `/` and Cmd/Ctrl+F focus search/filter, Cmd/Ctrl+B sidebar, Cmd/Ctrl+R refresh/re-run, Cmd/Ctrl+T/W tabs, Cmd/Ctrl+C copy, Cmd/Ctrl+Q quit — plus an in-window File/Edit/View/Help menu and an About dialog.
 
 ## Architecture
 
-The application splits computational and presentation responsibilities to maximize safety, memory efficiency, and UI responsiveness:
-
 ```text
-[ Flutter UI Layer ]           <--->   [ Flutter Rust Bridge ]   <--->   [ Rust Core Layer ]
-
-- Muji-style Interface widgets         - Auto-generated FFI bindings     - Tokio Async Runtime
-- State management & Tab arrays        - Safe Type conversion            - SQLx MySQL Connections
-- Data table rendering                 - Zero-copy binary sheets         - Schema & Row Parsing
+crates/
+├─ grid-core/   # UI-agnostic MySQL core: typed CellValue, PoolManager,
+│               # pure SQL builders (identifier/filters/page/export/
+│               # inspector/mutation), profile storage, keyring secrets
+└─ grid-app/    # Iced UI: connections + workspace screens, Muji theme
+                # (theme.rs), state/, ui/
+vendor/
+└─ iced-code-editor/  # patched 0.8.0 (disables iced default features, D8)
+assets/
+├─ fonts/       # Inter + JetBrains Mono (with licenses)
+└─ icons/       # app icon sources for packaging (png/icns/ico)
 ```
-- **Frontend:** Flutter Desktop handles the window rendering, component layouts, and event tracking. It remains completely decoupled from database logic, operating as a presentation layer that requests data and renders the incoming results.
-- **Backend:** Rust manages connection lifecycles, connection pooling, raw data manipulation, and direct socket communications with your target database servers.
-  
 
-## Technical Prerequisites
+Rules that keep the core reusable: `grid-core` has no UI dependencies; the UI never builds SQL inline; every async result is guarded by session/epoch/tab/request ids so stale pages never overwrite fresh ones; blocking keyring/file I/O runs on `spawn_blocking`.
 
-Before building Grid from scratch, ensure your machine has the following dependencies installed and configured:
+## Prerequisites
 
-1. **Flutter SDK** (Stable Channel) with Desktop Support enabled:
-   ```bash
-   # Enable desktop support for your operating system
-   flutter config --enable-macos-desktop
-   flutter config --enable-windows-desktop
-   flutter config --enable-linux-desktop
-   ```
-2. Rust Toolchain: Installed via `rustup` along with `cargo`.
-3. FVM (Flutter Version Management): Used to isolate the project's specific Flutter SDK execution environment.
-4. Compilation Targets: Ensure your Rust toolchain has the target for your active platform:
+- Rust stable (**1.88+**; workspace `rust-version = "1.88"`), via [rustup](https://rustup.rs)
+- A MySQL 8+ server to connect to (local development servers on `127.0.0.1` recommended)
+
+Linux build dependencies (Iced x11/wayland + sqlx native-tls):
+
 ```bash
-# For macOS (Apple Silicon M1/M2/M3)
-rustup target add aarch64-apple-darwin
-
-# For macOS (Intel)
-rustup target add x86_64-apple-darwin
-
-# For Windows
-rustup target add x86_64-pc-windows-msvc
+sudo apt-get install -y pkg-config libssl-dev libxkbcommon-dev libwayland-dev libx11-dev libudev-dev
 ```
 
+## Development
 
-## Development Setup
-
-Follow this exact sequence to spin up your local development environment:
-
-1. **Synchronize Dependencies**
-Navigate to your project root directory and fetch all required Flutter and Dart packages defined in the configuration sheets:
 ```bash
-fvm flutter pub get
+cargo run -p grid-app          # run the app (debug)
+cargo test --workspace         # unit tests
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo build --release -p grid-app   # release binary (wgpu renderer, default)
+cargo build --release -p grid-app --no-default-features --features renderer-tiny-skia
 ```
 
-2. **Install the Bridge Code Generator**
-Install the matching global binary tool for compiling the FFI glue code between Dart and Rust:
+Integration tests are opt-in and use disposable fixtures only:
+
 ```bash
-cargo install flutter_rust_bridge_codegen
+GRID_TEST_MYSQL_URL='mysql://root@127.0.0.1:3306/grid_test' \
+  cargo test -p grid-core --test mysql_integration -- --ignored
+cargo test -p grid-core --test keyring_integration -- --ignored   # uses the real OS keyring, cleans up after itself
 ```
 
-3. **Generate the Bridge Interfaces**
-Every time you add, modify, or remove functions inside the Rust codebase (rust/src/api/), run the code generator to update the type-safe Dart bindings automatically:
+Manual smoke tests without touching real profiles: run with an isolated `HOME` pointing at a temp directory (config lands in `$HOME/Library/Application Support/Grid.Grid/` on macOS).
+
+## Configuration & security
+
+- Profiles: `profiles.json` in the platform config dir (`ProjectDirs::from("", "Grid", "Grid")`) — id/name/host/port/user/database only, **never passwords**. Atomic writes; a corrupt file is surfaced, never overwritten.
+- Passwords: OS keyring service `Grid`, account = profile id. No plaintext fallback if the keyring is unavailable.
+- Window settings: `settings.json` next to `profiles.json` (window size/maximized restored on launch).
+- Full migration history and design decisions: [`plan.md`](plan.md). Agent/contributor conventions: [`AGENTS.md`](AGENTS.md).
+
+## Packaging & releases
+
+Installers are produced with [`cargo-packager`](https://github.com/burtawicz/cargo-packager) using the metadata in `crates/grid-app/Cargo.toml` (`[package.metadata.packager]`, bundle id `com.baumkuchenn.grid`):
+
 ```bash
-flutter_rust_bridge_codegen generate
+cargo install cargo-packager --locked
+cargo build --release -p grid-app
+cargo packager --release --packages grid-app --formats app,dmg      # macOS (.dmg)
+cargo packager --release --packages grid-app --formats nsis         # Windows (.exe; needs NSIS)
+cargo packager --release --packages grid-app --formats deb,appimage # Linux
 ```
 
-4. **Run the Application**
-Compile and execute the application in release or debug mode natively on your machine:
+CI (`.github/workflows/ci.yml`) runs fmt/clippy/test/release-build on macOS, Windows, and Linux for every push/PR. Tagging `vX.Y.Z` triggers `.github/workflows/release.yml`, which packages installers on all three OSes and uploads them as artifacts.
 
-For macOS:
-```bash
-fvm flutter run -d macos
-```
-For Windows:
-```bash
-fvm flutter run -d windows
-```
+**Signing status:** release artifacts are currently **unsigned** (no code-signing/notarization secrets are configured). The release workflow documents the secrets to add when signing is set up; see the header comment in `.github/workflows/release.yml`.
 
+## Performance (macOS arm64, release, wgpu)
 
-## Project Configuration
-
-Grid uses localized native modifications to fine-tune the window properties without polluting your Dart code with extra package dependencies.
-
-**Native Launch Optimization (Maximized Mode)**
-To ensure the user interface opens optimally on startup, native workspace configurations are applied directly to the runner build steps:
-
-- **macOS Window Logic** (`macos/Runner/MainFlutterWindow.swift`):
-Uses native AppKit functions (self.setIsZoomed(true)) inside awakeFromNib() to smoothly zoom the application window to full desk utilization while preserving the top menu bar and bottom dock.
-
-- **Windows Window Logic** (`windows/runner/win32_window.cpp`):
-Modifies the Win32 ShowWindow function parameter flags to pass SW_MAXIMIZE directly to the window kernel handler upon core initialization.
-
-**Modifying Meta Titles and Manifest Icons**
-- To change the window identity title or internal application package headers on macOS, alter the configurations directly inside macos/Runner/Configs/AppInfo.xcconfig.
-- Application launcher icons are centrally compiled using the asset tool declaration block located inside the root pubspec.yaml sheet.
-
+| Metric | Target | Measured |
+|---|---|---|
+| Binary | < 25 MB | 15.61 MB |
+| macOS DMG | — | ~11 MB |
+| Idle RAM (10 s) | < 120 MB | ~100 MB RSS |
+| Cold start | < 400 ms | ~200–250 ms warm (first launch after build slower) |
 
 ## License
-Distributed under the MIT License. Designed and developed with utility, intention, and care.
+
+Distributed under the MIT License. See [`LICENSE`](LICENSE). Bundled fonts: Inter (SIL OFL) and JetBrains Mono (OFL) — see `assets/fonts/*-LICENSE.txt` / `*-OFL.txt`.
