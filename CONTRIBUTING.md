@@ -23,9 +23,10 @@ Rules:
 - Repository admins may bypass the `main` ruleset **only through a pull
   request** (`pull_request` bypass mode) — direct pushes stay blocked for everyone.
 
-Legacy Flutter code lives on `archive/flutter` (pure Flutter tree from before the
-Iced migration) with tag `flutter-final` as an additional snapshot. Neither is
-supported; see `SECURITY.md`.
+Legacy Flutter code lives on `archive/flutter` (the pre-migration Flutter tree,
+plus the 2026-12-26 UI-parity reference screenshots under
+`assets/archive-*.png`); tag `flutter-final` remains the untouched pure-tree
+snapshot. Neither is supported; see `SECURITY.md`.
 
 ## Commits and pull requests
 

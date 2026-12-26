@@ -96,7 +96,7 @@ CI (`.github/workflows/ci.yml`) runs fmt/clippy/test/release-build on macOS, Win
 
 Development is trunk-based on protected `main` with short-lived `feat/*` / `fix/*` / `chore/*` branches merged via PR; releases are SemVer tags from `main`. The full model (branch rules, Conventional Commits, release process, and the ruleset definitions in `.github/rulesets/`) is in [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
-The retired Flutter app is preserved, unsupported, on the **`archive/flutter`** branch (the pure pre-migration Flutter tree), with the `flutter-final` tag as an additional snapshot of the last state before the Flutter files were removed.
+The retired Flutter app is preserved, unsupported, on the **`archive/flutter`** branch (the pre-migration Flutter tree plus the 2026-12-26 reference screenshots in `assets/archive-*.png`), with the `flutter-final` tag keeping the pure pre-migration snapshot untouched.
 
 ## Performance (macOS arm64, release, wgpu)
 
