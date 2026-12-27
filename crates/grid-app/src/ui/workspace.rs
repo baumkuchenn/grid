@@ -59,10 +59,15 @@ pub fn view(state: &WorkspaceState) -> Element<'_, Message> {
 
 fn header(state: &WorkspaceState) -> Element<'_, Message> {
     let back = button(
-        text("← CONNECTIONS")
-            .font(theme::MONO_MEDIUM)
-            .size(9.5)
-            .color(theme::WOOD_ASH),
+        row![
+            crate::ui::icons::icon(crate::ui::icons::Icon::ArrowBack, 16.0, theme::WOOD_ASH,),
+            text("CONNECTIONS")
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::WOOD_ASH),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .on_press(Message::BackToConnections)
     .style(theme::ghost_button)
@@ -73,11 +78,21 @@ fn header(state: &WorkspaceState) -> Element<'_, Message> {
     } else {
         "SHOW SIDEBAR"
     };
+    let sidebar_icon = if state.sidebar_visible {
+        crate::ui::icons::Icon::MenuOpen
+    } else {
+        crate::ui::icons::Icon::Menu
+    };
     let sidebar_toggle = button(
-        text(sidebar_label)
-            .font(theme::MONO_MEDIUM)
-            .size(9.5)
-            .color(theme::WOOD_ASH),
+        row![
+            crate::ui::icons::icon(sidebar_icon, 16.0, theme::WOOD_ASH),
+            text(sidebar_label)
+                .font(theme::MONO_MEDIUM)
+                .size(9.5)
+                .color(theme::WOOD_ASH),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
     )
     .on_press(Message::ToggleSidebar)
     .style(theme::ghost_button)
@@ -132,7 +147,7 @@ fn connection_indicator(state: &WorkspaceState) -> Element<'_, Message> {
     };
 
     let mut status_row = row![
-        text("●").size(8.0).color(color),
+        crate::ui::icons::icon(crate::ui::icons::Icon::Circle, 8.0, color),
         text(label).font(theme::MONO_MEDIUM).size(9.5).color(color),
     ]
     .spacing(6)

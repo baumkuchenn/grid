@@ -209,12 +209,11 @@ fn connection_card<'a>(
 
     let open_area = button(
         row![
-            container(
-                text("DB")
-                    .font(theme::MONO_MEDIUM)
-                    .size(9.5)
-                    .color(theme::WOOD_ASH)
-            )
+            container(crate::ui::icons::icon(
+                crate::ui::icons::Icon::DnsOutlined,
+                18.0,
+                theme::WOOD_ASH,
+            ))
             .width(40)
             .height(40)
             .align_x(Alignment::Center)
