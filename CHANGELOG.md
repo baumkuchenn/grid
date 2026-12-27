@@ -13,6 +13,12 @@ on `main` (see `CONTRIBUTING.md`).
   glyphs under `assets/icons/glyphs/` with a tintable `ui/icons.rs`
   helper, applied to the connection card and workspace header. See
   `docs/icon-spike.md`.
+- Native macOS menu bar (Stage 2, D25): the OS menu bar (app menu +
+  File/Edit/View/Help) now drives the existing menu handlers via `muda`,
+  and the in-window menu strip is removed on macOS. Windows/Linux keep
+  the in-window strip as fallback. Keyboard shortcuts are unchanged
+  except that the native menu owns ⌘T/W/R/F/B/Q on macOS (⌘C stays with
+  the focused editor/text field). See `docs/native-menu-spike.md`.
 
 ## [0.1.0] - 2026-12-25
 

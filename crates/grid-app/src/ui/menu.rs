@@ -1,6 +1,9 @@
 //! In-window menu bar (Phase 7, D9: no native menu bar in v1) and the
 //! About dialog. The bar is always visible at the top of the window; the
 //! open dropdown is rendered by `app.rs` as a stack overlay below it.
+//!
+//! Since Stage 2 (D25) this is the `cfg` fallback: on macOS the native
+//! menu (`ui/native_menu.rs`) replaces it and this strip is not shown.
 
 use iced::widget::{button, column, container, opaque, row, text, Space};
 use iced::{Alignment, Element, Fill};
@@ -77,6 +80,7 @@ pub fn menu_dropdown(kind: MenuKind) -> Element<'static, Message> {
     let entries: Vec<Element<'static, Message>> = match kind {
         MenuKind::File => vec![
             menu_entry("New Query Tab", "⌘T", MenuItem::NewQuery),
+            menu_entry("Close Tab", "⌘W", MenuItem::CloseTab),
             menu_entry("Refresh", "⌘R", MenuItem::Refresh),
             separator(),
             menu_entry("Back to Connections", "", MenuItem::BackToConnections),

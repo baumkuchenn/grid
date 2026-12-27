@@ -78,6 +78,7 @@ impl MenuKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
     NewQuery,
+    CloseTab,
     Refresh,
     BackToConnections,
     Quit,
@@ -332,7 +333,10 @@ impl GridApp {
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![event::listen_raw(app_event)];
+        let mut subscriptions = vec![
+            event::listen_raw(app_event),
+            ui::native_menu::subscription(),
+        ];
 
         // The 15s heartbeat only exists while a connected workspace is open;
         // dropping the workspace (or switching status) removes the timer.
@@ -1187,6 +1191,9 @@ impl GridApp {
 
             Message::WindowOpened(id) => {
                 self.window_id = Some(id);
+                // Install the native menu only after winit created the
+                // window/app (installing earlier gets overwritten).
+                ui::native_menu::install();
                 Task::none()
             }
             Message::WindowResized(size) => {
@@ -1221,6 +1228,7 @@ impl GridApp {
                 self.menu_open = None;
                 match item {
                     MenuItem::NewQuery => self.update(Message::OpenQueryTab),
+                    MenuItem::CloseTab => self.update(Message::CloseActiveTab),
                     MenuItem::Refresh => self.update(Message::RefreshWorkspace),
                     MenuItem::BackToConnections => self.update(Message::BackToConnections),
                     MenuItem::Quit => self.update(Message::Quit),
@@ -2254,12 +2262,16 @@ impl GridApp {
             },
         };
 
-        // In-window menu bar (Phase 7, D9) sits above every screen.
-        let with_bar: Element<'_, Message> =
+        // In-window menu bar (Phase 7, D9) sits above every screen, except
+        // where the native menu replaced it (macOS, Stage 2/D25).
+        let with_bar: Element<'_, Message> = if ui::native_menu::ENABLED {
+            base
+        } else {
             iced::widget::column![ui::menu::menu_bar(self.menu_open), base,]
                 .width(Fill)
                 .height(Fill)
-                .into();
+                .into()
+        };
 
         let mut layers: Vec<Element<'_, Message>> = vec![with_bar];
 
@@ -2409,6 +2421,18 @@ fn shortcut_message(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Opti
 
     let primary = modifiers.command() || modifiers.control() || modifiers.logo();
     if primary && !modifiers.alt() && !modifiers.shift() {
+        // Where the native menu owns this letter (macOS, Stage 2), its
+        // accelerator is handled by the menu system and never reaches us;
+        // skip it here so there is exactly one binding. Copy ('c') is
+        // deliberately not menu-owned and stays handled below.
+        if ui::native_menu::ENABLED
+            && character
+                .chars()
+                .next()
+                .is_some_and(ui::native_menu::owns_primary_shortcut)
+        {
+            return None;
+        }
         if character.eq_ignore_ascii_case("f") {
             return Some(Message::FocusSchemaSearch);
         }
@@ -2433,4 +2457,49 @@ fn shortcut_message(key: &keyboard::Key, modifiers: keyboard::Modifiers) -> Opti
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut_message;
+    use crate::app::Message;
+    use iced::keyboard::{Key, Modifiers};
+
+    fn primary(character: &'static str) -> Option<Message> {
+        shortcut_message(&Key::Character(character.into()), Modifiers::COMMAND)
+    }
+
+    #[test]
+    fn copy_shortcut_stays_with_iced_everywhere() {
+        // Not owned by the native menu: focused text inputs/editor keep
+        // their own Cmd/Ctrl+C, the rest falls through to table copy.
+        assert!(matches!(primary("c"), Some(Message::TableCopyShortcut)));
+    }
+
+    #[test]
+    fn plain_slash_focuses_schema_search() {
+        assert!(matches!(
+            shortcut_message(&Key::Character("/".into()), Modifiers::NONE),
+            Some(Message::FocusSchemaSearch)
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_menu_owns_global_shortcuts_on_macos() {
+        for key in ["t", "w", "r", "f", "b", "q"] {
+            assert!(primary(key).is_none(), "native menu owns Cmd+{key}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn iced_owns_global_shortcuts_without_native_menu() {
+        assert!(matches!(primary("t"), Some(Message::OpenQueryTab)));
+        assert!(matches!(primary("w"), Some(Message::CloseActiveTab)));
+        assert!(matches!(primary("r"), Some(Message::RefreshWorkspace)));
+        assert!(matches!(primary("f"), Some(Message::FocusSchemaSearch)));
+        assert!(matches!(primary("b"), Some(Message::ToggleSidebarShortcut)));
+        assert!(matches!(primary("q"), Some(Message::Quit)));
+    }
 }

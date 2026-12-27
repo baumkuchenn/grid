@@ -22,6 +22,9 @@ fn main() -> iced::Result {
         .compact()
         .init();
 
+    // The native menu (macOS, Stage 2/D25) is installed from the first
+    // WindowOpened update; see ui::native_menu::install.
+
     // Restore the last window size/maximized state (Phase 7). Defaults keep
     // the original 1280x800 maximized launch when no settings file exists.
     let settings = AppSettings::load_default();

@@ -27,6 +27,10 @@ iced = { version = "=0.14.0", default-features = false, features = [
 iced_table = "=0.14.0"
 iced-code-editor = "=0.8.0"
 rfd = "0.18.0"
+# Native menu bar (Stage 2, D25). Pinned to 0.19.3: Apache-2.0 OR MIT (D10 PASS)
+# and rust-version 1.73, so the workspace MSRV (1.88) still holds — muda ≥0.20
+# requires Rust 1.90 and ≥0.22 requires 1.92.
+muda = { version = "=0.19.3", default-features = false }
 
 # Async
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
