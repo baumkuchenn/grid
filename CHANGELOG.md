@@ -9,10 +9,10 @@ on `main` (see `CONTRIBUTING.md`).
 
 ### Added
 
-- Inline SVG icon system (Stage 1 spike on `feat/icon-spike`, pending owner
-  gate): vendored Apache-2.0 Material glyphs under `assets/icons/glyphs/`
-  with a tintable `ui/icons.rs` helper, prototyped on the connection card
-  and workspace header. See `docs/icon-spike.md`.
+- Inline SVG icon system (Stage 1, D30): vendored Apache-2.0 Material
+  glyphs under `assets/icons/glyphs/` with a tintable `ui/icons.rs`
+  helper, applied to the connection card and workspace header. See
+  `docs/icon-spike.md`.
 
 ## [0.1.0] - 2026-12-25
 

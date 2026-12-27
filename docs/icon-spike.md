@@ -1,6 +1,6 @@
 # Stage 1 icon spike — inventory & findings (plan.md Stage 1.1–1.3)
 
-Date: 2026-12-27. Branch: `feat/icon-spike` (spike, not merged; owner gate 1.4 pending).
+Date: 2026-12-27. Branch: `feat/icon-spike`. **Owner gate 1.4 approved 2026-12-27: inline SVG (D30).**
 
 ## Sources
 
