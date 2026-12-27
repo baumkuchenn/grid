@@ -7,6 +7,13 @@ on `main` (see `CONTRIBUTING.md`).
 
 ## [Unreleased]
 
+### Added
+
+- Inline SVG icon system (Stage 1, D30): vendored Apache-2.0 Material
+  glyphs under `assets/icons/glyphs/` with a tintable `ui/icons.rs`
+  helper, applied to the connection card and workspace header. See
+  `docs/icon-spike.md`.
+
 ## [0.1.0] - 2026-12-25
 
 First native release: the Rust/Iced desktop app replaces the retired Flutter app

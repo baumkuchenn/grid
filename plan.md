@@ -1,7 +1,7 @@
 # Grid — Roadmap & Decision Log
 
 **Status:** Post-migration — v0.1.0 shipped 2026-12-25; the Flutter→Iced migration (Phases 0–7) is DONE and frozen in [`docs/migration-archive-2026-12-25.md`](docs/migration-archive-2026-12-25.md); Phase 8 (post-migration backlog, incl. UI parity + native menu) is next
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update the status board and backlog when priorities change, and the decision log only when a decision changes; user-visible changes go to `CHANGELOG.md` `[Unreleased]`. The frozen migration archive (`docs/migration-archive-2026-12-25.md`) is not updated per session.
 **Shipping app:** the native Iced app at the repo root (`crates/grid-app`, `crates/grid-core`). The Flutter app was removed at the Phase 7 cutover (2026-12-25) and is recoverable via branch `archive/flutter` and git tag `flutter-final`.
@@ -12,9 +12,9 @@
 
 This file is the handoff document between sessions. Start here, not from memory.
 
-1. Read **Current status** and the **Phase 8 backlog** below.
+1. Read **Current status**, the **Phase 8 execution steps** tracker, and the **Phase 8 backlog** below.
 2. Check the branch and working tree: `git status`, `git log --oneline -5`, `git branch --show-current`.
-3. Work on one backlog item per PR (trunk-based branches via PR, `CONTRIBUTING.md` D24). Do not bundle feature work into parity/docs PRs.
+3. Work on one execution sub-step (Stage x.y) per session and one backlog item per PR (trunk-based branches via PR, `CONTRIBUTING.md` D24). Do not bundle feature work into parity/docs PRs. A session can be handed a single sub-step by name, e.g. "work Stage 1.1 in plan.md".
 4. Before merging, update:
    - the status board / **Next action** if priorities changed,
    - the **Decision log** (§2) only if a decision changed (new D-number; never rewrite D1–D24),
@@ -42,11 +42,165 @@ This file is the handoff document between sessions. Start here, not from memory.
 | Branch | `main` (trunk-based; `migration/iced` merged at cutover and deleted). Legacy Flutter preserved on `archive/flutter`. Branch/tag policy: `CONTRIBUTING.md` + `.github/rulesets/` (D24) |
 | Native workspace | Repo root — `crates/grid-core` typed API/SQL builders/storage/keyring + unit & ignored MySQL/keyring integration tests; `crates/grid-app` full app (connections, workspace, table browser with editing/CRUD + DDL dialogs, query editor, in-window menu + About, persisted window settings); `vendor/iced-code-editor` patch; `.github/workflows/{ci,release}.yml` |
 | Flutter app | Removed at cutover 2026-12-25; recoverable via branch `archive/flutter` (Flutter tree `09be98a` + the 2026-12-26 reference screenshots in `assets/archive-*.png`) + tag `flutter-final` (`9e15553`, the untouched pure pre-migration snapshot) + history |
-| Last decision | D21–D23 (Phase 7): dark mode deferred (light Muji tokens are hardcoded across widget styles; no approval recorded — post-cutover work). Cutover executed: workspace moved from `native/` to the repo root, Flutter/FRB files removed, bundle id `com.baumkuchenn.grid`, minimum macOS 11.0, installers unsigned until signing secrets exist. In-window menu (File/Edit/View/Help + About) shipped per D9; `muda` native menu and Cmd/Ctrl+K palette deferred. Window size/maximized persist in `settings.json` (debounced save, sanitized load). Earlier: D20 query editor via `fetch_many` + `watch` cancellation; D19 full-row NULL-safe mutations; D18 request-id/debounce guards in the table browser. Post-migration (2026-12-25): D25 native menu bar via `muda` replaces the in-window menu; D26 UI parity with Flutter is an explicit goal; D27 uniform bundled Inter/JetBrains Mono on all OS (no per-OS system fonts, no bundled San Francisco — Apple license). D28 (2026-12-26): Dependabot #2–#5 merged; pinned toolchain raised 1.90.0 → 1.94.0 for sqlx 0.9.1 / rfd 0.18. D29 (2026-12-26): dark mode approved by the owner as Phase 8 work alongside the parity items (item 11), via token parameterization piggybacking items 3–5; supersedes D21's deferral. |
+| Last decision | D21–D23 (Phase 7): dark mode deferred (light Muji tokens are hardcoded across widget styles; no approval recorded — post-cutover work). Cutover executed: workspace moved from `native/` to the repo root, Flutter/FRB files removed, bundle id `com.baumkuchenn.grid`, minimum macOS 11.0, installers unsigned until signing secrets exist. In-window menu (File/Edit/View/Help + About) shipped per D9; `muda` native menu and Cmd/Ctrl+K palette deferred. Window size/maximized persist in `settings.json` (debounced save, sanitized load). Earlier: D20 query editor via `fetch_many` + `watch` cancellation; D19 full-row NULL-safe mutations; D18 request-id/debounce guards in the table browser. Post-migration (2026-12-25): D25 native menu bar via `muda` replaces the in-window menu; D26 UI parity with Flutter is an explicit goal; D27 uniform bundled Inter/JetBrains Mono on all OS (no per-OS system fonts, no bundled San Francisco — Apple license). D28 (2026-12-26): Dependabot #2–#5 merged; pinned toolchain raised 1.90.0 → 1.94.0 for sqlx 0.9.1 / rfd 0.18. D29 (2026-12-26): dark mode approved by the owner as Phase 8 work alongside the parity items (item 11), via token parameterization piggybacking items 3–5; supersedes D21's deferral. D30 (2026-12-27): inline SVG icons approved at the Stage 1.4 owner gate; icon-font variant rejected for now. |
 | Blockers | None. `v0.1.0` is published (GitHub Release with dmg/exe/msi/deb/AppImage + checksums — see progress log 2026-12-25 release row). Pending ops: code-signing secrets/notarization, Windows/Linux GUI QA. UI parity references are complete: Connections/Workspace supplied by the owner 2026-12-25; form/query/filter/inspector/DDL captured 2026-12-26 from `archive/flutter` into `assets/archive-*.png` (12 shots against a disposable demo database). |
 | Open gate | None — Phase 7 closed 2026-12-25: local macOS evidence plus first remote CI run `51733297089` green on macOS/Windows/Linux (fmt/clippy/test/release-build). GitHub governance applied 2026-12-25 (D24): `archive/flutter` pushed before the `migration/iced` → `main` merge, rulesets for `main`/`archive/**`/`v*` tags active, governance templates added, first `v0.1.0` release verified end-to-end. Remaining ops only: Windows/Linux GUI QA, signing setup. |
 
-**Next action:** Phase 8 backlog below — (0) sync the remaining `.md` files with this restructure (done), (1) icon spike, (2) native-menu (`muda`) spike, (3–5) UI parity PRs for Connections/Workspace/Table gated on owner screenshot comparison, with dark-mode token parameterization (item 11, D29) piggybacking the styles touched in 3–5 and the dark palette landing after it. Lower backlog: persistence, Dependabot triage (done), signing + Windows/Linux GUI QA, query-result cap.
+**Next action:** Work the **Phase 8 execution steps** below in order, one sub-step per session/PR, Stage 0 baseline done 2026-12-27 (fmt/clippy/test green; Connections/Workspace/Table screenshots recorded outside the repo); Stage 1 done 2026-12-27 (D30, inline SVG); next Stage 2 (`muda` spike, independent), then Stage 3 token/font groundwork, Stages 4–6 UI parity (token migration piggybacks each screen), Stage 8 dark palette, then Stage 9 persistence. Stage 7 (item-7 screens) needs an owner scope confirmation first; Stages 10–11 are parked on owner decisions/secrets; Stage 12 stays deferred (D4).
+
+---
+
+## Phase 8 execution steps (resumable stages)
+
+Session-sized breakdown of the Phase 8 backlog below (the backlog table remains the scope source; the decision log remains the decision source). A future session can be handed a single sub-step by name — e.g. "work Stage 1.1 in plan.md" — and resume from the tracker checkboxes here. Do not start a stage before the previous stage's owner gate passes, and do not bundle stages into one PR.
+
+**Resume protocol (every session):**
+
+1. `git status --short`, `git log --oneline -5`, `git branch --show-current`; read **Current status**, this tracker, and the backlog row for the stage.
+2. Continue the first stage whose gate is satisfied and whose sub-steps are not all `[x]`; `git switch` to its branch (create it from up-to-date `main` if needed).
+3. Work only the smallest unchecked sub-step (ideal session size). Manual GUI checks run with an isolated `HOME` (temp dir) so the real profile store is untouched.
+4. Verify per PR: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`; UI PRs add owner screenshot comparison; core/query changes add the ignored MySQL integration test.
+5. In the same PR, tick the sub-step/stage checkboxes here, update the backlog row (`[~]`/`[x]`/`[!]` + blocker and what was tried), add `CHANGELOG.md` `[Unreleased]` for user-visible changes, and touch the decision log only when a decision changes (next free number: D30).
+6. **Handoff if the session/quota ends mid-stage:** commit the WIP on the stage branch (conventional title, `wip:` prefix allowed), push the branch, tick finished sub-steps, set the backlog row to `[~]`, and end with a 5-line handoff (done / not done + why / files touched / verification result / exact next command). Never leave `main` broken.
+
+**Dependencies:** Stage 1 (icons) → Stages 4–6 parity need the chosen icon system · Stage 2 (`muda`) is independent, in-window menu stays as `cfg` fallback until native is proven per-OS · Stage 3 (tokens/fonts) → token migration piggybacks Stages 4–6 → Stage 8 dark mode · Stage 9 persistence after parity (workspace state churns in 4–6) · Stages 10–12 parked/deferred.
+
+| Stage | Backlog item(s) | Branch | Owner gate | Status |
+|---|---|---|---|---|
+| 0 | Baseline (none) | — (no branch) | — | `[x]` |
+| 1 | 1 — icon spike | `feat/icon-spike` | pick SVG vs icon font from screenshots | `[x]` |
+| 2 | 2 — native menu `muda` (D25) | `feat/native-menu-spike` | macOS visual check | `[ ]` |
+| 3 | 6 (italic part) + 11 prep (D29) | `refactor/theme-tokens-light` | light theme pixel-unchanged | `[ ]` |
+| 4 | 3 — Connections parity (+ item 6 fonts) | `feat/connections-parity` | screenshot vs Flutter | `[ ]` |
+| 5 | 4 — Workspace parity (+ item 6 fonts) | `feat/workspace-parity` | screenshot + status-bar decision | `[ ]` |
+| 6 | 5 — Table parity (+ item 6 fonts) | `feat/table-parity` | screenshot vs Flutter | `[ ]` |
+| 7 | 7-reference screens (form/query/filter/inspector/DDL) | `feat/<screen>-parity` per screen | scope confirmation + screenshot per screen | `[ ]` |
+| 8 | 11 — dark mode (D29) | `feat/dark-mode` | light unchanged + dark screenshots | `[ ]` |
+| 9 | 8 — persist tabs + query history | `feat/persist-tabs-history` | storage-format decision | `[ ]` |
+| 10 | 12 — query-result cap | `feat/query-result-cap` | product decision | `[!]` parked |
+| 11 | 10 — signing + Windows/Linux QA | `chore/signing-qa` | owner secrets/machines | `[!]` parked |
+| 12 | 13 — SSH/multi-DB (D4) | — | explicit owner approval | `[-]` deferred |
+
+### Stage 0 — Baseline (no code changes)
+
+- [x] On clean `main`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` all green; record the result in the session handoff. (Done 2026-12-26, re-run green 2026-12-27: fmt/clippy clean; 63 `grid-app` + 38 `grid-core` tests passed, 4 fixture-only ignored.)
+- [x] Run the app with an isolated `HOME`; capture baseline Connections/Workspace/Table screenshots (outside the repo) as the light-theme regression reference. (Done 2026-12-27 in the opencode temp dir `grid-stage0-baseline/shots/` with record `BASELINE.md`; seeded demo profile against `grid_spike`. Gotcha: a bare temp `HOME` has no default keychain and workspace connect stalls — symlink the isolated home's `Library/Keychains` to the real one, read-only in practice.)
+- [x] Confirm reference inventory: `assets/connections.png`, `assets/workspaces.png`, and the 12 `assets/archive-*.png` shots (connection create/edit form, query editor, filter bar, schema inspector, 7 DDL dialogs). (Confirmed 2026-12-26/27: both owner refs + all 12 archive shots present at 2940×1680.)
+
+**Gate:** green baseline recorded; no files changed.
+
+### Stage 1 — Icon spike (item 1)
+
+Verified context: the Iced `svg` feature is already enabled (root `Cargo.toml`), so inline SVG needs no new dependency. Text glyphs to replace live mainly in `ui/connections.rs` (`DB`, `← CONNECTIONS`, `●`), `ui/workspace.rs` (`SQL`, `HIDE SIDEBAR`, `●`, `×`), and `ui/table.rs` (`●`, `←`, `×`).
+
+- [x] 1.1 Inventory (≈20 glyphs: search, add, close, back, sidebar, database, table, terminal, filter, download, info, copy, refresh, delete, ⋯, chevrons, expand): current location → Flutter counterpart icon in `archive/flutter`. Check candidate source licenses against D10 (MIT/Apache-2.0 only, e.g. Material Symbols = Apache-2.0). No code yet. (Done 2026-12-27: full table in `docs/icon-spike.md`; source = Material Design Icons, Apache-2.0 PASS vs D10, license vendored alongside glyphs.)
+- [x] 1.2 SVG prototype **only** on the connection card + workspace header (spike branch, not merged): a helper such as `ui/icons.rs` (`icon(name, size, color) -> Element<Message>`), glyph files under `assets/icons/glyphs/`, license file alongside. Screenshot the result. (Done 2026-12-27 on `feat/icon-spike`: `ui/icons.rs` + 31 vendored glyphs; card `DB`→`dns_outlined` 18px, header back/sidebar/status icons. Connections + workspace-header screenshots captured 2026-12-27 (temp `grid-stage1-icon-spike/shots/`; workspace needed one manual card click — synthetic clicks blocked by TCC, same gotcha as Stage 0).)
+- [x] 1.3 Only if SVG tinting/sharpness hurts: icon-font variant (`iced_fonts`) on the same spike branch, license checked against D10. Screenshot for comparison. (Evaluated 2026-12-27, not triggered: Iced 0.14 svg `Style.color` tints the whole glyph, card screenshot crisp at 18px; dynamic status-dot tint is a plain argument. `iced_fonts` metadata shows no machine-readable license — fresh D10 check required if ever revisited.)
+- [x] 1.4 **Owner gate:** owner picks from screenshots; record the choice as D30. Merge only the winning infrastructure (one icon system on `main`); drop the losing variant. (Approved 2026-12-27: inline SVG; recorded as D30. Icon-font variant never prototyped — see 1.3.)
+
+**Gate:** one chosen icon system merged with spike screenshots in the PR. Quota-saving stop: finishing 1.1 alone (committed on the spike branch) is a valid handoff.
+
+### Stage 2 — Native menu bar `muda` spike (item 2, D25)
+
+Verified context: the in-window bar lives in `crates/grid-app/src/ui/menu.rs` and reuses `MenuItem` handlers in `app.rs`; keep it as the `cfg` fallback until native menus are proven per OS.
+
+- [ ] 2.1 Accelerator inventory: every shortcut handled in `app.rs` keyboard handling (⌘T/W/R/F/B/C/Q, …) vs the accelerators `muda` will own — no duplicates. Check the `muda` license against D10.
+- [ ] 2.2 macOS prototype: OS menu bar (app menu with About/Quit + File/Edit/View/Help) dispatching the existing `Message::MenuItem(...)`; `muda` events polled via an Iced subscription. In-window strip still present.
+- [ ] 2.3 **Owner gate:** visual check on macOS (menus beside the Apple logo/app name). Windows/Linux are verified or `cfg`-fallback in Stage 11 — do not remove the in-window strip where native does not work yet.
+- [ ] 2.4 If green: final PR removes the in-window strip only on platforms where native works, de-duplicates accelerators, and updates the About dialog if shortcuts changed.
+
+**Gate:** macOS native menu drives the existing handlers with no new menu behavior. If Iced 0.14 integration fails, record the blocker + what was tried in the backlog (per "How to use" §5) and keep the in-window menu.
+
+### Stage 3 — Inter Italic + token parameterization groundwork (items 6/11 prep, D29)
+
+Verified context: palette colors are still constants referenced directly across `ui/` in addition to ~40 widget style functions in `theme.rs` that ignore the passed `Theme`. D29 forbids a big-bang refactor: this stage lands the foundation and `theme.rs` only; direct call-site migration piggybacks Stages 4–6, the remainder lands in Stage 8.
+
+- [ ] 3.1 Add Inter Italic in the **exact same version** as the bundled Inter (`assets/fonts/`, existing `Inter-LICENSE.txt`), register it in `main.rs` (`.font(...)`), and add a `SANS_ITALIC` constant to `theme.rs`. If the exact version is unavailable, record a blocker instead of mixing Inter versions.
+- [ ] 3.2 Introduce a `Tokens` struct (one field per palette color + radius/hairline) with `Tokens::LIGHT` and an explicitly chosen resolution mechanism from `&Theme` (e.g. two named themes, Muji Light/Dark); document the choice in the PR (new D-number only if it deviates from D29).
+- [ ] 3.3 Migrate `theme.rs` internals only (all style functions, `muji()` extended palette, `editor_style()`) to `Tokens::LIGHT`. **Zero visual change.**
+
+**Gate:** before/after screenshots identical, tests green. Pure `refactor/` PR.
+
+### Stage 4 — Connections parity (item 3, item 6 for this screen)
+
+References: `assets/connections.png`; form shots `assets/archive-connection-*.png`.
+
+- [ ] 4.1 Header: centered `CONNECTIONS` title, plain-text `+ ADD CONNECTION`, 600px content column (`ui/connections.rs`).
+- [ ] 4.2 Search field with search icon + clear `×` inside the field via overlay `stack` (the same technique Stage 5 reuses); database icon tile replacing the `DB` badge; sans detail line.
+- [ ] 4.3 Hover `⋯` card menu (Edit/Delete/Test — Test stays discoverable); status dots become Stage-1 icons.
+- [ ] 4.4 Item-6 font mapping for this screen (mono only for titles/small labels) and migrate this screen's direct palette-constant uses to `Tokens`. **Owner decision at this gate:** connection create/edit form parity here (Stage 7.1) or deferred.
+
+**Gate:** owner approves screenshot vs reference. Table/workspace logic untouched.
+
+### Stage 5 — Workspace parity (item 4, item 6 for this screen)
+
+Reference: `assets/workspaces.png`. **Decision needed at stage start:** the Iced-only bottom status bar — the backlog recommendation is to remove it to match Flutter; owner confirms before 5.3.
+
+- [ ] 5.1 Header: centered `WORKSPACE — {NAME}`, icon back/sidebar toggles (replacing `← CONNECTIONS` / `HIDE SIDEBAR`), title-case `● Connected` (`ui/workspace.rs`).
+- [ ] 5.2 Sidebar: search icon with `/` hint inside the field (overlay stack), New Query icon, `DATABASES` label with icon only, tree icons/selection/hover actions.
+- [ ] 5.3 Tabs: per-tab icons + 3px top accent; `SQL` text badge becomes an icon; implement the status-bar decision (remove if approved).
+- [ ] 5.4 Item-6 font mapping for this screen + migrate `ui/workspace.rs` to `Tokens`. `state/workspace.rs` logic should not change; if `Message`s change, preserve the session/epoch/request-id guards (D17/D18).
+
+**Gate:** owner approves screenshot, including the recorded status-bar decision.
+
+### Stage 6 — Table parity (item 5, item 6 for this screen)
+
+References: owner-supplied Flutter table screenshot (2026-12-25) and `assets/archive-table-filter-bar.png`. Note there is no full table-browser reference committed in the repo yet.
+
+- [ ] 6.0 If needed, capture the full Flutter table-browser reference into `assets/archive-*.png` the same way item 7 was captured (run `archive/flutter` against a disposable demo DB).
+- [ ] 6.1 Icon-only toolbar with tooltips (`FILTER` stays labelled), conditional delete icon only when rows are selected, footer chevron icons and no text `REFRESH` button (refresh is a toolbar icon) (`ui/table.rs`).
+- [ ] 6.2 Cells in sans, alignment checked against Flutter `data_grid_view.dart` on `archive/flutter`; italic terracotta `NULL` using Stage 3.1 Inter Italic; table headers stay mono.
+- [ ] 6.3 Migrate `ui/table.rs` and its `theme.rs` styles to `Tokens`. Behavior must not change: `state/table.rs` (50-row paging, filter, sort, editing) untouched except pure presentation.
+
+**Gate:** owner approves screenshot vs Flutter reference.
+
+### Stage 7 — Parity for the item-7 reference screens (optional, scope gate)
+
+These screens have references (`assets/archive-*.png`, gate satisfied by item 7) but **no numbered backlog item** — do not bundle them into Stage 4–6 PRs. Confirm scope with the owner, then one PR per screen, each gated on its own screenshot comparison:
+
+- [ ] 7.1 Connection create/edit form — or folded into Stage 4 per the 4.4 decision.
+- [ ] 7.2 Query editor (`ui/query.rs`): mono only for SQL text.
+- [ ] 7.3 Filter bar open state — overlaps 6.1; do it there if possible, not twice.
+- [ ] 7.4 Schema inspector modal.
+- [ ] 7.5 DDL dialogs (create/rename/drop database; create/clone/truncate/drop table) — split per dialog group if one PR exceeds a session.
+
+**Gate per screen:** owner screenshot approval; no behavior/SQL changes (`grid-core` untouched).
+
+### Stage 8 — Dark mode (item 11, D29; after Stages 3–6)
+
+- [ ] 8.1 Add `Tokens::DARK` and theme-switch plumbing in `GridApp::theme` (`app.rs`). **Owner decision:** activation via OS appearance vs manual toggle (recommendation: manual toggle in the View menu, persisted in Stage 9, light remains the shipped default until the palette is approved).
+- [ ] 8.2 Sweep every unmigrated surface: query editor incl. `editor_style`, modals, About, the remaining direct palette-constant uses (target: zero direct light-constant references left in `ui/`), extended-palette dark values for `iced_table` and the code editor, icon tints driven by tokens (method depends on the Stage 1 choice).
+- [ ] 8.3 Screenshot proof per screen: light unchanged vs the Stage 0 baseline, and dark as designed.
+
+**Gate:** light theme byte-identical in screenshots; dark palette token-driven and owner-approved per screen. Anything intentionally left unmigrated is listed explicitly in the PR.
+
+### Stage 9 — Persist tab layout + query history (item 8)
+
+**Decision gate before any code:** one storage-format decision for both features. Recommendation: extend `settings.json` (`state/settings.rs`: new fields with `#[serde(default)]`, sanitize on load, atomic save — the existing pattern). Flag for the owner: persisted query history means SQL text is stored on disk — needs explicit approval.
+
+- [ ] 9.1 Query history first (behavior already exists in memory per D20: cap 50, dedupe, most-recent-first, in `state/query.rs`): persist in settings, save debounced like window settings (600 ms + seq guard), restore at workspace-session start.
+- [ ] 9.2 Tab-layout design: define what persists (tab kind; for table tabs profile id/database/table; for query tabs the text) and what does not (results, edit state, errors, pools). Record the decision in the PR/decision log if it changes D20's "persistence deferred".
+- [ ] 9.3 Restore plumbing: tabs reappear only after schema load under the existing session/epoch guards (D17/D18); unknown profile/database/table entries are dropped silently, not errors; restore must not read the keyring earlier than the normal connect path.
+- [ ] 9.4 Tests in the `state/settings.rs` style: roundtrip, missing/corrupt fields → defaults, orphan tabs dropped.
+
+**Gate:** restart restores tabs and history; tests green.
+
+### Stage 10 — Query-result cap/streaming (item 12) — parked
+
+Do not start without a product decision (row cap? streaming? warning?). When decided: change `grid-core` (`run_query*`), no silent LIMIT, ignored MySQL integration test required (D20 context).
+
+### Stage 11 — Signing/notarization + Windows/Linux GUI QA (item 10) — parked
+
+Waiting on owner secrets/machines (secrets never enter the repo).
+
+- [ ] 11.1 Signing secrets (Apple Developer ID + notarization, Windows certificate), update the unsigned header in `.github/workflows/release.yml`, smoke-test signed installers.
+- [ ] 11.2 Manual QA matrix for macOS/Windows/Linux: native-menu fallback (Stage 2 outcome), wgpu and tiny-skia renderers, Linux Secret Service keyring, `settings.json`/`profiles.json` paths. Record results in the PR and here.
+
+### Stage 12 — SSH tunneling / multi-DB (item 13, D4) — deferred
+
+No steps until the owner explicitly approves and D4 is superseded by a new decision. Never slip this into another stage's PR.
+
+**Owner decisions checklist (asked at their stage gate):** Stage 1 icon system (D30) · Stage 2 macOS native menu accept/reject · Stage 4.4 form scope · Stage 5 status bar removal (recommendation: remove) · Stage 8 dark activation · Stage 9 storage format + storing SQL text on disk · Stages 10–12 product/secrets/approval.
 
 ---
 
@@ -73,7 +227,7 @@ mono is used ~everywhere in Iced today.
 | # | Item | Gate / done criteria | Owner input? |
 |---|---|---|---|
 | 0 | Sync remaining `.md` files with this restructure (`AGENTS.md` plan-role lines, `README.md` plan link, `CONTRIBUTING.md` plan-update wording) — done in #8/#10 (`CONTRIBUTING.md` plan wording needed no change; its pin reference was updated with D28) | Docs-only PR; no wording conflicts with this file | No |
-| 1 | Icon spike: inline SVG (Iced `svg` feature already enabled) vs icon font (`iced_fonts`); prototype on connection card + workspace header (~20 glyphs: search, add, close, back, sidebar, database, table, terminal, filter, download, info, copy, refresh, delete, ⋯, chevrons, expand) | Owner picks from screenshots; record choice (new decision if needed) | Yes — visual |
+| 1 | Icon spike: inline SVG (Iced `svg` feature already enabled) vs icon font (`iced_fonts`); prototype on connection card + workspace header (~20 glyphs: search, add, close, back, sidebar, database, table, terminal, filter, download, info, copy, refresh, delete, ⋯, chevrons, expand) — done 2026-12-27 on `feat/icon-spike` (`docs/icon-spike.md`): owner gate 1.4 approved inline SVG (D30), icon-font variant not triggered | Owner picks from screenshots; record choice (new decision if needed) | Yes — visual |
 | 2 | Native menu bar via `muda` (D25): File/Edit/View/Help (+ app menu with About/Quit on macOS) in the OS menu bar beside the Apple logo/app name; events reuse existing `MenuItem` handlers; remove in-window strip where native works; de-duplicate accelerators vs Iced keyboard handling | macOS manual GUI check; Windows/Linux verified or `cfg` fallback to in-window menu | Yes — visual |
 | 3 | Connections parity (D26/D27): centered `CONNECTIONS` title, plain-text `+ ADD CONNECTION`, 600px content column, search icon + clear `×` inside the field (overlay `stack` — Iced `text_input` has no adornments), database icon tile, sans detail line, hover `⋯` menu (Edit/Delete/Test — Test is an Iced addition kept discoverable) | Screenshot vs Flutter reference | Yes — visual |
 | 4 | Workspace parity: centered `WORKSPACE — {NAME}`, icon back/sidebar toggles, `● Connected` (title case), sidebar search icon with `/` hint inside field, New Query icon, `DATABASES` + icon only, tree icons/selection/hover actions, tabs with icons + 3px top accent. **Open decision:** remove the Iced-only bottom status bar (recommendation: remove, to match Flutter) | Screenshot vs Flutter reference | Yes — visual + status-bar call |
@@ -128,6 +282,7 @@ Non-goals for Phase 8: no bundled San Francisco (Apple license prohibits embeddi
 
 | D28 | Toolchain pin raised 1.90.0 → 1.94.0 (Dependabot triage, merged 2026-12-25/26: #2 actions group, #3 tokio 1.55, #5 rfd 0.18.0, #4 sqlx 0.9.1 incl. the `AssertSqlSafe` fix on its branch). sqlx 0.9.1 declares `rust-version = 1.94.0` and rfd 0.18.0 requires Rust 1.92, so neither builds on the old pin. The pin remains the oldest toolchain satisfying the committed `Cargo.lock`; workspace MSRV (`rust-version = "1.88"`) is unchanged — the pin is the build toolchain, not the MSRV promise. Pin references updated in `rust-toolchain.toml`, `AGENTS.md`, `README.md`, `CONTRIBUTING.md`, and `ci.yml`. | Deliberate bump per Phase 8 item 9 / the pin policy in `rust-toolchain.toml` ("bump deliberately, after a green build"): local and 3-OS CI builds were green on 1.94.0 at every step. | Accepted |
 | D29 | Dark mode approved by the owner (2026-12-26) as Phase 8 work scheduled alongside the parity items (item 11): parameterize theme tokens through `theme.rs` first — piggybacking the styles touched in items 3–5, no big-bang refactor — then land a token-driven dark palette. Light theme remains the shipped default until the dark palette lands. | Supersedes D21's deferral: the owner has now approved dark mode and asked for it to be scheduled with the other Phase 8 work. The D21 rationale stands — tokens are currently hardcoded as constants across ~40 widget style functions and 200+ text-color call sites (`theme.rs` styles ignore the passed `Theme`), so parameterization must precede the palette. | Accepted |
+| D30 | Inline SVG icons (Stage 1.4, owner approval 2026-12-27): vendored Apache-2.0 Material Design Icons SVGs under `assets/icons/glyphs/` (31 glyphs, license text alongside) tinted programmatically via Iced 0.14's svg widget `Style.color`, exposed as `ui/icons.rs` `icon(name, size, color)`; no new dependency (the `svg` feature was already enabled). The icon-font variant (`iced_fonts`) is rejected for now. | Spike screenshots (connection card + workspace header) are crisp at 8/16/18px and the status-dot tint is a plain constructor argument, so dynamic colors and Stage 8 dark mode need no asset changes; the glyphs are the same Material set Flutter's `Icons.*` used (filled/outlined matching each Flutter variant), keeping parity stages 4–6 exact. `iced_fonts` crate metadata carries no machine-readable license, so it would need a fresh D10 check before any use. Inventory and evidence: `docs/icon-spike.md`. | Accepted |
 
 **Superseded by D25–D29 / Phase 8:** D2 egui fallback (never invoked; Iced shipped), D3 `native/` layout (workspace at repo root since D22), D9/D23 in-window menu (→ D25), D13 docs scope (→ D24 governance docs), the Phase 0 Inter/JetBrains rationale (→ D27), and the "no pixel-identical port" non-goal (→ D26), and the 1.90.0 toolchain pin recorded in D24 (→ D28), and D21's dark-mode deferral (→ D29). All other D1–D24 decisions stand.
 
