@@ -1,7 +1,7 @@
 # Grid — Roadmap & Decision Log
 
 **Status:** Post-migration — v0.1.0 shipped 2026-12-25; the Flutter→Iced migration (Phases 0–7) is DONE and frozen in [`docs/migration-archive-2026-12-25.md`](docs/migration-archive-2026-12-25.md); Phase 8 (post-migration backlog, incl. UI parity + native menu) is next
-**Last updated:** 2026-12-26
+**Last updated:** 2026-12-27
 **Target:** Rust-native desktop app using **Iced** for macOS, Windows, and Linux
 **Tracker:** this file. Update the status board and backlog when priorities change, and the decision log only when a decision changes; user-visible changes go to `CHANGELOG.md` `[Unreleased]`. The frozen migration archive (`docs/migration-archive-2026-12-25.md`) is not updated per session.
 **Shipping app:** the native Iced app at the repo root (`crates/grid-app`, `crates/grid-core`). The Flutter app was removed at the Phase 7 cutover (2026-12-25) and is recoverable via branch `archive/flutter` and git tag `flutter-final`.
@@ -46,7 +46,7 @@ This file is the handoff document between sessions. Start here, not from memory.
 | Blockers | None. `v0.1.0` is published (GitHub Release with dmg/exe/msi/deb/AppImage + checksums — see progress log 2026-12-25 release row). Pending ops: code-signing secrets/notarization, Windows/Linux GUI QA. UI parity references are complete: Connections/Workspace supplied by the owner 2026-12-25; form/query/filter/inspector/DDL captured 2026-12-26 from `archive/flutter` into `assets/archive-*.png` (12 shots against a disposable demo database). |
 | Open gate | None — Phase 7 closed 2026-12-25: local macOS evidence plus first remote CI run `51733297089` green on macOS/Windows/Linux (fmt/clippy/test/release-build). GitHub governance applied 2026-12-25 (D24): `archive/flutter` pushed before the `migration/iced` → `main` merge, rulesets for `main`/`archive/**`/`v*` tags active, governance templates added, first `v0.1.0` release verified end-to-end. Remaining ops only: Windows/Linux GUI QA, signing setup. |
 
-**Next action:** Work the **Phase 8 execution steps** below in order, one sub-step per session/PR, starting at Stage 0 (baseline), then Stage 1 (icon spike) and Stage 2 (`muda` spike, independent), Stage 3 token/font groundwork, Stages 4–6 UI parity (token migration piggybacks each screen), Stage 8 dark palette, then Stage 9 persistence. Stage 7 (item-7 screens) needs an owner scope confirmation first; Stages 10–11 are parked on owner decisions/secrets; Stage 12 stays deferred (D4).
+**Next action:** Work the **Phase 8 execution steps** below in order, one sub-step per session/PR, Stage 0 baseline done 2026-12-27 (fmt/clippy/test green; Connections/Workspace/Table screenshots recorded outside the repo); start at Stage 1 (icon spike) and Stage 2 (`muda` spike, independent), then Stage 3 token/font groundwork, Stages 4–6 UI parity (token migration piggybacks each screen), Stage 8 dark palette, then Stage 9 persistence. Stage 7 (item-7 screens) needs an owner scope confirmation first; Stages 10–11 are parked on owner decisions/secrets; Stage 12 stays deferred (D4).
 
 ---
 
@@ -67,7 +67,7 @@ Session-sized breakdown of the Phase 8 backlog below (the backlog table remains 
 
 | Stage | Backlog item(s) | Branch | Owner gate | Status |
 |---|---|---|---|---|
-| 0 | Baseline (none) | — (no branch) | — | `[ ]` |
+| 0 | Baseline (none) | — (no branch) | — | `[x]` |
 | 1 | 1 — icon spike | `feat/icon-spike` | pick SVG vs icon font from screenshots | `[ ]` |
 | 2 | 2 — native menu `muda` (D25) | `feat/native-menu-spike` | macOS visual check | `[ ]` |
 | 3 | 6 (italic part) + 11 prep (D29) | `refactor/theme-tokens-light` | light theme pixel-unchanged | `[ ]` |
@@ -83,9 +83,9 @@ Session-sized breakdown of the Phase 8 backlog below (the backlog table remains 
 
 ### Stage 0 — Baseline (no code changes)
 
-- [ ] On clean `main`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` all green; record the result in the session handoff.
-- [ ] Run the app with an isolated `HOME`; capture baseline Connections/Workspace/Table screenshots (outside the repo) as the light-theme regression reference.
-- [ ] Confirm reference inventory: `assets/connections.png`, `assets/workspaces.png`, and the 12 `assets/archive-*.png` shots (connection create/edit form, query editor, filter bar, schema inspector, 7 DDL dialogs).
+- [x] On clean `main`: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` all green; record the result in the session handoff. (Done 2026-12-26, re-run green 2026-12-27: fmt/clippy clean; 63 `grid-app` + 38 `grid-core` tests passed, 4 fixture-only ignored.)
+- [x] Run the app with an isolated `HOME`; capture baseline Connections/Workspace/Table screenshots (outside the repo) as the light-theme regression reference. (Done 2026-12-27 in the opencode temp dir `grid-stage0-baseline/shots/` with record `BASELINE.md`; seeded demo profile against `grid_spike`. Gotcha: a bare temp `HOME` has no default keychain and workspace connect stalls — symlink the isolated home's `Library/Keychains` to the real one, read-only in practice.)
+- [x] Confirm reference inventory: `assets/connections.png`, `assets/workspaces.png`, and the 12 `assets/archive-*.png` shots (connection create/edit form, query editor, filter bar, schema inspector, 7 DDL dialogs). (Confirmed 2026-12-26/27: both owner refs + all 12 archive shots present at 2940×1680.)
 
 **Gate:** green baseline recorded; no files changed.
 
