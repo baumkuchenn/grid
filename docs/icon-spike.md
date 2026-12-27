@@ -52,13 +52,13 @@ Out of scope for the spike (parity stages): the `●` breathing-dot animation an
 ## Findings (1.3 gate: icon font only if SVG tinting/sharpness hurts)
 
 - **Tinting works.** Iced 0.14's svg widget paints the entire glyph with `Style.color`; static tints (Wood Ash) render correctly, and the color is a plain constructor argument, so the dynamic status color and a future dark palette (Stage 8) need no asset changes.
-- **Sharpness:** the connection-card screenshot is crisp at 18px. The 8px status circle / 16px header icons still need their screenshot (below) before 1.4.
+- **Sharpness:** the connection-card screenshot is crisp at 18px; the workspace-header screenshot shows the 16px back/sidebar icons crisp and the 8px status circle cleanly tinted with its dynamic state color.
 - **Conclusion:** the `iced_fonts` variant (1.3) is not triggered. Revisit only if the workspace-header screenshot shows rasterization problems at small sizes.
 
 ## Screenshots (outside the repo: opencode temp `grid-stage1-icon-spike/shots/`)
 
 - `connections-spike.png` — card with `dns_outlined` tile. Captured 2026-12-27 (isolated `HOME` from Stage 0, seeded profile, `screencapture -l`).
-- `workspace-spike.png` — **pending**: synthetic clicks are blocked by macOS TCC (same gotcha as Stage 0); needs one manual click on the card, then recapture.
+- `workspace-spike.png` — header with `arrow_back` / `menu_open` icons + dynamic-tinted 8px status circle, CONNECTED against local MySQL. Captured 2026-12-27 after one manual card click (synthetic clicks are blocked by macOS TCC, same gotcha as Stage 0).
 
 ## Verification
 
