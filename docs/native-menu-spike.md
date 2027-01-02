@@ -82,8 +82,12 @@ handler), Back to Connections, Copy, Toggle Maximize.
   clean.
 - `cargo test --workspace`: grid-app 71 passed (incl. 7 new), grid-core 38 passed, 4 ignored fixtures. Re-run 2027-01-02 at gate 2.3: fmt/clippy clean, same 71 + 38 passed.
 - Windows/Linux cross-check from this macOS host is blocked by pre-existing
-  cross-build issues (`openssl-sys`/missing native libs for sqlx), not by this
-  change; native CI runners remain authoritative (Stage 11).
+  cross-build issues (`openssl-sys`/missing native libs for sqlx); native CI
+  runners remain authoritative (Stage 11). The first PR CI run caught a real
+  bug here: the macOS-only `muda` target table sat in the middle of
+  `[dependencies]`, silently making everything below it (`anyhow` …
+  `serde_json`) macOS-only and breaking the Windows/Linux builds. Fixed
+  2027-01-02 by moving the target table below all plain dependencies.
 - Screenshot (outside the repo: opencode temp `grid-stage2-native-menu/shots/menubar-top.png`,
   isolated `HOME`, Keychains symlinked per Stage 0): OS menu bar shows
   `grid-app  File Edit View Help` beside the Apple logo, in-window strip gone.
