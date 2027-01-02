@@ -614,6 +614,7 @@ Record platform-specific numbers in this table or a new section when available.
 |---|---|---|---|
 | 2026-12-20 | Planning | Migration plan created and `AGENTS.md` updated; Iced chosen (D1) with egui fallback (D2); `grid-core`/`native/` architecture defined | Phase 0: branch + spike |
 | 2026-12-20 | Documentation | Added migration notice to `README.md`; recorded docs scope (D13, no `design.md` yet); tracked README notice under Phase 0 and clarified the Phase 7 rewrite | Phase 0: branch + spike |
+| 2027-01-02 | Repository hygiene | Ignored macOS `._*` metadata files created after moving the checkout to an external drive | No migration changes |
 
 Add a row for every work session. Keep it short: date, scope, result, next action.
 
