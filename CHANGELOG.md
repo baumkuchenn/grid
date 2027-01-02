@@ -19,6 +19,10 @@ on `main` (see `CONTRIBUTING.md`).
   the in-window strip as fallback. Keyboard shortcuts are unchanged
   except that the native menu owns ⌘T/W/R/F/B/Q on macOS (⌘C stays with
   the focused editor/text field). See `docs/native-menu-spike.md`.
+- Inter Italic bundled and registered (Stage 3), in the exact same v4.1
+  build as the other bundled Inter faces, for upcoming table parity
+  (italic NULL cells). Internal theme-token refactor (`Tokens::LIGHT`,
+  named Muji Light theme); the light theme is pixel-unchanged.
 
 ## [0.1.0] - 2026-12-25
 
