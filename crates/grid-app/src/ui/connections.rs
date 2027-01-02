@@ -22,6 +22,27 @@ const FORM_PASSWORD_ID: &str = "connection-form-password";
 const FORM_DATABASE_ID: &str = "connection-form-database";
 const SEARCH_ID: &str = "connections-search";
 
+/// List-page layout metrics (logical px). The card's `⋯` menu is drawn as
+/// a window-level overlay anchored with `card_menu_position`, which must
+/// agree with the actual layout below — keep these in sync when the
+/// header/search/card geometry changes. Heights verified against the
+/// rendered screen (header 56, search field 36 + 16px paddings, card 72).
+const COLUMN_WIDTH: f32 = 600.0;
+const COLUMN_SIDE_PADDING: f32 = 20.0;
+const HEADER_HEIGHT: f32 = 56.0;
+/// Search container vertical padding (16 + 16) plus the 37px field.
+const SEARCH_BLOCK_HEIGHT: f32 = 69.0;
+const LIST_TOP_PADDING: f32 = 8.0;
+/// Card content 40px (icon tile) plus the open button's 16px padding.
+const CARD_HEIGHT: f32 = 72.0;
+const CARD_SPACING: f32 = 12.0;
+const MENU_PANEL_WIDTH: f32 = 160.0;
+/// Three 33px entries + column padding/spacing.
+const MENU_PANEL_HEIGHT: f32 = 111.0;
+/// `⋯` button (32px) centered in the 72px card row: bottom at 52px,
+/// panel hangs 6px below it.
+const MENU_BELOW_BUTTON_OFFSET: f32 = 58.0;
+
 pub fn view<'a>(state: &'a ConnectionsState, theme: &Theme) -> Element<'a, Message> {
     let t = Tokens::for_theme(theme);
     let base: Element<'_, Message> = match &state.form {
@@ -125,7 +146,7 @@ fn list_page<'a>(state: &'a ConnectionsState, t: &'static Tokens) -> Element<'a,
     let search_row = container(stack(search_layers).width(Fill))
         .padding([16, 20])
         .width(Fill)
-        .max_width(600);
+        .max_width(COLUMN_WIDTH);
 
     let body: Element<'_, Message> = if !state.loaded {
         centered_note("LOADING CONNECTIONS…", "Reading saved profiles.", t)
@@ -170,14 +191,15 @@ fn list_page<'a>(state: &'a ConnectionsState, t: &'static Tokens) -> Element<'a,
                 container(cards)
                     .padding(
                         Padding::new(0.0)
-                            .top(8.0)
-                            .right(20.0)
+                            .top(LIST_TOP_PADDING)
+                            .right(COLUMN_SIDE_PADDING)
                             .bottom(24.0)
-                            .left(20.0),
+                            .left(COLUMN_SIDE_PADDING),
                     )
                     .width(Fill)
-                    .max_width(600),
+                    .max_width(COLUMN_WIDTH),
             )
+            .on_scroll(|viewport| Message::ConnectionsScrolled(viewport.absolute_offset().y))
             .width(Fill)
             .height(Fill)
             .into()
@@ -188,7 +210,7 @@ fn list_page<'a>(state: &'a ConnectionsState, t: &'static Tokens) -> Element<'a,
         column![search_row, body]
             .width(Fill)
             .height(Fill)
-            .max_width(600),
+            .max_width(COLUMN_WIDTH),
     )
     .width(Fill)
     .height(Fill)
@@ -266,55 +288,12 @@ fn connection_card<'a>(
             .into()
     };
 
-    let mut card_column =
-        column![row![open_area, menu_button].align_y(Alignment::Center),].width(Fill);
+    // The open menu is a window-level overlay (see `card_menu_panel` /
+    // `card_menu_position`), never part of the card: opening it must not
+    // resize the card, matching Flutter's `PopupMenuButton`.
+    let card_row = row![open_area, menu_button].align_y(Alignment::Center);
 
-    if menu_open {
-        card_column = card_column.push(
-            container(
-                container(
-                    column![
-                        card_menu_entry(
-                            "Edit",
-                            t.sumi_ink,
-                            Some(Message::EditConnection(profile.id.clone())),
-                        ),
-                        card_menu_entry(
-                            if testing { "Testing…" } else { "Test" },
-                            if testing { t.hint } else { t.sumi_ink },
-                            (!testing).then(|| Message::TestSavedProfile(profile.id.clone())),
-                        ),
-                        card_menu_entry(
-                            "Delete",
-                            t.terracotta,
-                            Some(Message::DeleteRequested(profile.id.clone())),
-                        ),
-                    ]
-                    .spacing(2)
-                    .padding([4, 0]),
-                )
-                .width(160)
-                .style(move |theme| {
-                    let t = Tokens::for_theme(theme);
-                    container::Style {
-                        background: Some(t.white.into()),
-                        text_color: Some(t.sumi_ink),
-                        border: Border {
-                            color: t.divider_clay,
-                            width: t.hairline,
-                            radius: t.radius.into(),
-                        },
-                        ..Default::default()
-                    }
-                }),
-            )
-            .width(Fill)
-            .align_x(Alignment::End)
-            .padding(Padding::new(0.0).top(8.0).right(8.0).bottom(8.0)),
-        );
-    }
-
-    let card = container(card_column)
+    let card = container(card_row)
         .width(Fill)
         .style(theme::connection_card);
 
@@ -322,6 +301,93 @@ fn connection_card<'a>(
         .on_enter(Message::ConnectionCardHovered(profile.id.clone()))
         .on_exit(Message::ConnectionCardUnhovered(profile.id.clone()))
         .into()
+}
+
+/// The open card menu panel (Edit/Test/Delete), drawn by `app.rs` as a
+/// window-level overlay at `card_menu_position` so the card itself never
+/// resizes — like Flutter's `PopupMenuButton` overlay.
+pub fn card_menu_panel(state: &ConnectionsState) -> Element<'_, Message> {
+    let t = Tokens::LIGHT;
+    let Some(profile_id) = state.open_menu_profile.as_deref() else {
+        return Space::new().width(Length::Fixed(0.0)).into();
+    };
+    let testing = state.testing_saved.as_deref() == Some(profile_id);
+
+    container(
+        column![
+            card_menu_entry(
+                "Edit",
+                t.sumi_ink,
+                Some(Message::EditConnection(profile_id.to_string())),
+            ),
+            card_menu_entry(
+                if testing { "Testing…" } else { "Test" },
+                if testing { t.hint } else { t.sumi_ink },
+                (!testing).then(|| Message::TestSavedProfile(profile_id.to_string())),
+            ),
+            card_menu_entry(
+                "Delete",
+                t.terracotta,
+                Some(Message::DeleteRequested(profile_id.to_string())),
+            ),
+        ]
+        .spacing(2)
+        .padding([4, 0]),
+    )
+    .width(MENU_PANEL_WIDTH)
+    .style(move |theme| {
+        let t = Tokens::for_theme(theme);
+        container::Style {
+            background: Some(t.white.into()),
+            text_color: Some(t.sumi_ink),
+            border: Border {
+                color: t.divider_clay,
+                width: t.hairline,
+                radius: t.radius.into(),
+            },
+            ..Default::default()
+        }
+    })
+    .into()
+}
+
+/// Top-left window position for the open card menu panel, or `None` when
+/// no card menu is open/visible. `top_inset` is the height of any chrome
+/// above the connections screen (in-window menu bar fallback).
+pub fn card_menu_position(
+    state: &ConnectionsState,
+    window_width: f32,
+    window_height: f32,
+    top_inset: f32,
+) -> Option<(f32, f32)> {
+    if state.form.is_some() {
+        return None;
+    }
+    let open_id = state.open_menu_profile.as_deref()?;
+    let filtered = state.filtered_profiles();
+    let index = filtered.iter().position(|p| p.id == open_id)?;
+
+    let header_block = HEADER_HEIGHT + Tokens::LIGHT.hairline;
+    let list_top = top_inset + header_block + SEARCH_BLOCK_HEIGHT;
+    let card_top = list_top + LIST_TOP_PADDING + index as f32 * (CARD_HEIGHT + CARD_SPACING)
+        - state.scroll_offset_y.max(0.0);
+
+    // Hidden once the card has scrolled out of the list viewport.
+    if card_top + CARD_HEIGHT < list_top || card_top > window_height {
+        return None;
+    }
+
+    let column_left = ((window_width - COLUMN_WIDTH) / 2.0).max(0.0);
+    let panel_left = column_left + COLUMN_WIDTH - COLUMN_SIDE_PADDING - 8.0 - MENU_PANEL_WIDTH;
+
+    let below = card_top + MENU_BELOW_BUTTON_OFFSET;
+    let panel_top = if below + MENU_PANEL_HEIGHT > window_height - 4.0 {
+        (card_top - 6.0 - MENU_PANEL_HEIGHT).max(list_top)
+    } else {
+        below
+    };
+
+    Some((panel_left, panel_top))
 }
 
 fn card_menu_entry<'a>(
@@ -1066,6 +1132,70 @@ mod tests {
         ] {
             let _ = view(&state, &theme);
         }
+    }
+
+    fn list_state(open_index: usize, scroll: f32) -> ConnectionsState {
+        ConnectionsState {
+            loaded: true,
+            profiles: (0..3).map(|i| profile(&format!("p{i}"))).collect(),
+            open_menu_profile: Some(format!("p{open_index}")),
+            scroll_offset_y: scroll,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn card_menu_position_anchors_below_the_button() {
+        // Window 1470 wide: column starts at (1470-600)/2 = 435, panel
+        // right edge sits 8px inside the card's right edge.
+        let state = list_state(0, 0.0);
+        let (x, y) = card_menu_position(&state, 1470.0, 840.0, 0.0).expect("menu visible");
+        assert!((x - (435.0 + 600.0 - 20.0 - 8.0 - MENU_PANEL_WIDTH)).abs() < 0.01);
+        // First card top = 56 + 0.5 + 69 + 8; panel hangs 58px below it.
+        let first_card_top = HEADER_HEIGHT + 0.5 + SEARCH_BLOCK_HEIGHT + LIST_TOP_PADDING;
+        assert!((y - (first_card_top + MENU_BELOW_BUTTON_OFFSET)).abs() < 0.01);
+
+        // Second card, scrolled by 100px: top moves down one card pitch
+        // and up by the scroll offset.
+        let state = list_state(1, 100.0);
+        let (_, y) = card_menu_position(&state, 1470.0, 840.0, 0.0).expect("menu visible");
+        let expected =
+            first_card_top + (CARD_HEIGHT + CARD_SPACING) - 100.0 + MENU_BELOW_BUTTON_OFFSET;
+        assert!((y - expected).abs() < 0.01);
+
+        // The in-window menu fallback (Windows/Linux) shifts everything
+        // down by its bar height.
+        let state = list_state(0, 0.0);
+        let (_, y) = card_menu_position(&state, 1470.0, 840.0, 32.0).expect("menu visible");
+        assert!((y - (first_card_top + 32.0 + MENU_BELOW_BUTTON_OFFSET)).abs() < 0.01);
+    }
+
+    #[test]
+    fn card_menu_position_flips_up_and_hides_offscreen() {
+        // Short window: panel would overflow the bottom, so it flips
+        // above its card — clamped to the list viewport top when even
+        // that does not fit (first card).
+        let state = list_state(0, 0.0);
+        let (_, y) = card_menu_position(&state, 1470.0, 300.0, 0.0).expect("menu visible");
+        let list_top = HEADER_HEIGHT + 0.5 + SEARCH_BLOCK_HEIGHT;
+        assert!((y - list_top).abs() < 0.01);
+
+        // A lower card flips fully above itself without clamping.
+        let state = list_state(2, 0.0);
+        let (_, y) = card_menu_position(&state, 1470.0, 420.0, 0.0).expect("menu visible");
+        let card_top = list_top + LIST_TOP_PADDING + 2.0 * (CARD_HEIGHT + CARD_SPACING);
+        assert!((y - (card_top - 6.0 - MENU_PANEL_HEIGHT)).abs() < 0.01);
+
+        // Card scrolled above the viewport: no overlay.
+        let state = list_state(0, 500.0);
+        assert!(card_menu_position(&state, 1470.0, 840.0, 0.0).is_none());
+
+        // No open menu / unknown profile: no overlay.
+        let mut state = list_state(0, 0.0);
+        state.open_menu_profile = None;
+        assert!(card_menu_position(&state, 1470.0, 840.0, 0.0).is_none());
+        state.open_menu_profile = Some("missing".to_string());
+        assert!(card_menu_position(&state, 1470.0, 840.0, 0.0).is_none());
     }
 
     #[test]

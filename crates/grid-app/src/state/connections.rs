@@ -31,6 +31,9 @@ pub struct ConnectionsState {
     pub hovered_profile: Option<String>,
     /// Profile whose card `⋯` menu is open (Stage 4).
     pub open_menu_profile: Option<String>,
+    /// Vertical scroll offset of the card list, tracked so the open menu
+    /// overlay can anchor to its card without resizing the card (Stage 4).
+    pub scroll_offset_y: f32,
     /// Profile id with an in-flight delete.
     pub deleting_profile: Option<String>,
     pub importing: bool,

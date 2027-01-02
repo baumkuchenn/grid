@@ -108,6 +108,7 @@ pub enum Message {
     ConnectionCardHovered(String),
     ConnectionCardUnhovered(String),
     ConnectionMenuToggled(String),
+    ConnectionsScrolled(f32),
     AddConnection,
     EditConnection(String),
     DeleteRequested(String),
@@ -1306,6 +1307,10 @@ impl GridApp {
                 }
                 Task::none()
             }
+            Message::ConnectionsScrolled(offset_y) => {
+                self.connections.scroll_offset_y = offset_y.max(0.0);
+                Task::none()
+            }
             Message::AddConnection => {
                 self.connections.open_menu_profile = None;
                 if self.connections.form.is_some() {
@@ -2317,6 +2322,30 @@ impl GridApp {
             .align_y(Alignment::Start)
             .padding([ui::menu::BAR_HEIGHT + 2.0, 0.0]);
             layers.push(dropdown.into());
+        }
+
+        // Open connection-card menu (Stage 4): window-level overlay
+        // anchored to its card, so opening it never resizes the card.
+        if matches!(self.screen, Screen::Connections) {
+            let top_inset = if ui::native_menu::ENABLED {
+                0.0
+            } else {
+                ui::menu::BAR_HEIGHT
+            };
+            if let Some((x, y)) = ui::connections::card_menu_position(
+                &self.connections,
+                self.settings.window.width,
+                self.settings.window.height,
+                top_inset,
+            ) {
+                layers.push(
+                    container(ui::connections::card_menu_panel(&self.connections))
+                        .width(Fill)
+                        .height(Fill)
+                        .padding(iced::Padding::new(0.0).top(y).left(x))
+                        .into(),
+                );
+            }
         }
 
         if self.show_about {
