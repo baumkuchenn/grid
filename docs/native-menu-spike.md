@@ -1,8 +1,9 @@
 # Stage 2 native-menu spike — accelerator inventory & findings (plan.md Stage 2.1–2.4)
 
-Date: 2026-12-27. Branch: `feat/native-menu-spike`. **Owner gate 2.3 pending:** macOS
-visual check by the owner (screenshot below); click dispatch could not be driven
-synthetically (TCC blocks assistive clicks, same gotcha as Stages 0–1).
+Date: 2026-12-27. Branch: `feat/native-menu-spike`. **Owner gate 2.3 passed
+2027-01-02:** owner confirmed the macOS visual check and manual click
+dispatch (screenshot below); synthetic clicks still cannot be driven
+(TCC blocks assistive clicks, same gotcha as Stages 0–1).
 
 ## License & version check (D10 — MIT/Apache-2.0 only)
 
@@ -79,7 +80,7 @@ handler), Back to Connections, Copy, Toggle Maximize.
 
 - `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`:
   clean.
-- `cargo test --workspace`: grid-app 71 passed (incl. 7 new), grid-core 38 passed, 4 ignored fixtures.
+- `cargo test --workspace`: grid-app 71 passed (incl. 7 new), grid-core 38 passed, 4 ignored fixtures. Re-run 2027-01-02 at gate 2.3: fmt/clippy clean, same 71 + 38 passed.
 - Windows/Linux cross-check from this macOS host is blocked by pre-existing
   cross-build issues (`openssl-sys`/missing native libs for sqlx), not by this
   change; native CI runners remain authoritative (Stage 11).
@@ -87,5 +88,6 @@ handler), Back to Connections, Copy, Toggle Maximize.
   isolated `HOME`, Keychains symlinked per Stage 0): OS menu bar shows
   `grid-app  File Edit View Help` beside the Apple logo, in-window strip gone.
   Synthetic menu clicks were blocked by TCC assistive-access (`-1719`), so
-  click dispatch awaits the owner's manual check at gate 2.3; the dispatch
-  path itself is unit-tested (`item_for_id`) and reuses the in-window handlers.
+  click dispatch was verified by the owner's manual check at gate 2.3
+  (passed 2027-01-02; re-captured as `shots/gate23-menubar.png`); the dispatch
+  path is also unit-tested (`item_for_id`) and reuses the in-window handlers.
