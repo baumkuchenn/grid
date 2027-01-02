@@ -105,6 +105,9 @@ pub enum Message {
     // Connections list
     SearchChanged(String),
     ClearSearch,
+    ConnectionCardHovered(String),
+    ConnectionCardUnhovered(String),
+    ConnectionMenuToggled(String),
     AddConnection,
     EditConnection(String),
     DeleteRequested(String),
@@ -1277,13 +1280,34 @@ impl GridApp {
 
             Message::SearchChanged(value) => {
                 self.connections.search = value;
+                self.connections.open_menu_profile = None;
                 Task::none()
             }
             Message::ClearSearch => {
                 self.connections.search.clear();
+                self.connections.open_menu_profile = None;
+                Task::none()
+            }
+            Message::ConnectionCardHovered(profile_id) => {
+                self.connections.hovered_profile = Some(profile_id);
+                Task::none()
+            }
+            Message::ConnectionCardUnhovered(profile_id) => {
+                if self.connections.hovered_profile.as_deref() == Some(profile_id.as_str()) {
+                    self.connections.hovered_profile = None;
+                }
+                Task::none()
+            }
+            Message::ConnectionMenuToggled(profile_id) => {
+                if self.connections.open_menu_profile.as_deref() == Some(profile_id.as_str()) {
+                    self.connections.open_menu_profile = None;
+                } else {
+                    self.connections.open_menu_profile = Some(profile_id);
+                }
                 Task::none()
             }
             Message::AddConnection => {
+                self.connections.open_menu_profile = None;
                 if self.connections.form.is_some() {
                     return Task::none();
                 }
@@ -1292,6 +1316,7 @@ impl GridApp {
                 operation::focus::<Message>(ui::connections::FORM_NAME_ID)
             }
             Message::EditConnection(profile_id) => {
+                self.connections.open_menu_profile = None;
                 let Some(profile) = self.connections.profile(&profile_id).cloned() else {
                     return self.show_toast(false, "That connection no longer exists.");
                 };
@@ -1300,6 +1325,7 @@ impl GridApp {
                 operation::focus::<Message>(ui::connections::FORM_NAME_ID)
             }
             Message::DeleteRequested(profile_id) => {
+                self.connections.open_menu_profile = None;
                 let Some(profile) = self.connections.profile(&profile_id).cloned() else {
                     return self.show_toast(false, "That connection no longer exists.");
                 };
@@ -1351,6 +1377,7 @@ impl GridApp {
                 Task::none()
             }
             Message::TestSavedProfile(profile_id) => {
+                self.connections.open_menu_profile = None;
                 if self.connections.testing_saved.is_some() {
                     return Task::none();
                 }
@@ -1564,6 +1591,7 @@ impl GridApp {
             }
 
             Message::OpenConnection(profile_id) => {
+                self.connections.open_menu_profile = None;
                 let Some(profile) = self.connections.profile(&profile_id).cloned() else {
                     return self.show_toast(false, "That connection no longer exists.");
                 };
@@ -1574,6 +1602,7 @@ impl GridApp {
                 self.start_workspace_connect()
             }
             Message::BackToConnections => {
+                self.connections.open_menu_profile = None;
                 let profile_id = self.workspace.take().map(|workspace| workspace.profile.id);
                 self.screen = Screen::Connections;
                 match profile_id {
@@ -2253,7 +2282,7 @@ impl GridApp {
         }
 
         let base: Element<'_, Message> = match self.screen {
-            Screen::Connections => ui::connections::view(&self.connections),
+            Screen::Connections => ui::connections::view(&self.connections, &self.theme),
             Screen::Workspace => match &self.workspace {
                 Some(workspace) => ui::workspace::view(workspace),
                 None => container(Space::new().width(Fill).height(Fill))

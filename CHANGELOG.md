@@ -23,6 +23,12 @@ on `main` (see `CONTRIBUTING.md`).
   build as the other bundled Inter faces, for upcoming table parity
   (italic NULL cells). Internal theme-token refactor (`Tokens::LIGHT`,
   named Muji Light theme); the light theme is pixel-unchanged.
+- Connections screen parity with Flutter (Stage 4): centered
+  `CONNECTIONS` title, plain-text `+ ADD CONNECTION` action, 600px
+  content column, search/clear icons inside the search field, sans
+  card detail line, and a hover `⋯` menu (Edit/Test/Delete) on each
+  connection card. The screen's colors now resolve through theme
+  tokens.
 
 ## [0.1.0] - 2026-12-25
 

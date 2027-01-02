@@ -3,7 +3,7 @@
 
 use grid_core::ConnectionProfile;
 use iced::widget::{
-    button, column, container, opaque, row, scrollable, stack, text, text_input, Space,
+    button, column, container, mouse_area, opaque, row, scrollable, stack, text, text_input, Space,
 };
 use iced::{Alignment, Border, Element, Fill, Length, Padding, Theme};
 
@@ -11,7 +11,8 @@ use crate::app::Message;
 use crate::state::connections::{
     ConnectionForm, ConnectionTest, ConnectionsModal, ConnectionsState, FormField,
 };
-use crate::theme;
+use crate::theme::{self, Tokens};
+use crate::ui::icons::{icon, Icon};
 
 pub const FORM_NAME_ID: &str = "connection-form-name";
 const FORM_HOST_ID: &str = "connection-form-host";
@@ -21,14 +22,15 @@ const FORM_PASSWORD_ID: &str = "connection-form-password";
 const FORM_DATABASE_ID: &str = "connection-form-database";
 const SEARCH_ID: &str = "connections-search";
 
-pub fn view(state: &ConnectionsState) -> Element<'_, Message> {
+pub fn view<'a>(state: &'a ConnectionsState, theme: &Theme) -> Element<'a, Message> {
+    let t = Tokens::for_theme(theme);
     let base: Element<'_, Message> = match &state.form {
-        Some(form) => form_page(form),
-        None => list_page(state),
+        Some(form) => form_page(form, t),
+        None => list_page(state, t),
     };
 
     match &state.modal {
-        Some(modal) => stack![base, modal_layer(state, modal)]
+        Some(modal) => stack![base, modal_layer(state, modal, t)]
             .width(Fill)
             .height(Fill)
             .into(),
@@ -40,98 +42,104 @@ pub fn view(state: &ConnectionsState) -> Element<'_, Message> {
 // Connections list
 // ---------------------------------------------------------------------------
 
-fn list_page(state: &ConnectionsState) -> Element<'_, Message> {
+fn list_page<'a>(state: &'a ConnectionsState, t: &'static Tokens) -> Element<'a, Message> {
+    // Flutter parity (Stage 4.1): plain-text action with a leading `+`
+    // icon, pinned to the AppBar's right edge — not a filled button.
     let add_button = button(
-        text("+ ADD CONNECTION")
-            .font(theme::MONO_MEDIUM)
-            .size(9.5)
-            .color(theme::WHITE),
-    )
-    .on_press(Message::AddConnection)
-    .style(theme::primary_button)
-    .padding([8, 14]);
-
-    let header = container(
         row![
-            text("GRID")
-                .font(theme::MONO_BOLD)
-                .size(13.0)
-                .color(theme::SUMI_INK),
-            container(
-                text("MYSQL")
-                    .font(theme::MONO_MEDIUM)
-                    .size(8.5)
-                    .color(theme::WOOD_ASH)
-            )
-            .padding([2, 6])
-            .style(theme::badge),
-            text("CONNECTIONS")
-                .font(theme::MONO_BOLD)
-                .size(13.0)
-                .color(theme::SUMI_INK),
-            Space::new().width(Length::Fill),
-            add_button,
+            icon(Icon::Add, 16.0, t.sumi_ink),
+            text("ADD CONNECTION")
+                .font(theme::SANS_SEMIBOLD)
+                .size(11.0)
+                .color(t.sumi_ink),
         ]
-        .spacing(10)
+        .spacing(6)
         .align_y(Alignment::Center),
     )
-    .padding([0, 20])
-    .height(52)
+    .on_press(Message::AddConnection)
+    .style(theme::ghost_button)
+    .padding([8, 16]);
+
+    // Flutter AppBar: centered title with the action at the right edge.
+    // Equal `Fill` sides keep the title centered whatever the button's
+    // width is.
+    let header = container(
+        row![
+            container(Space::new()).width(Fill),
+            text("CONNECTIONS")
+                .font(theme::MONO_BOLD)
+                .size(14.0)
+                .color(t.sumi_ink),
+            container(add_button).width(Fill).align_x(Alignment::End),
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding([0, 12])
+    .height(56)
     .width(Fill)
     .style(theme::app_background);
 
-    let clear_button: Element<'_, Message> = if state.search.is_empty() {
-        Space::new().width(Length::Fixed(0.0)).into()
-    } else {
-        button(
-            text("CLEAR")
-                .font(theme::MONO_MEDIUM)
-                .size(9.0)
-                .color(theme::WOOD_ASH),
-        )
-        .on_press(Message::ClearSearch)
-        .style(theme::ghost_button)
-        .padding([8, 10])
-        .into()
-    };
-    let search_row = container(
-        row![
-            text_input("Search connections…", &state.search)
-                .id(SEARCH_ID)
-                .on_input(Message::SearchChanged)
-                .style(theme::search_input_style)
-                .font(theme::SANS)
-                .size(13.0)
-                .padding([10, 12])
-                .width(Fill),
-            clear_button,
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding(
-        Padding::new(0.0)
-            .top(16.0)
-            .right(20.0)
-            .bottom(8.0)
-            .left(20.0),
-    )
-    .width(Fill)
-    .max_width(680);
+    // Flutter parity (Stage 4.2): search icon as a prefix and a clear
+    // `×` as a suffix, both inside the field. Iced's `text_input` has no
+    // adornments, so the icons are overlay layers in a `stack` (the same
+    // technique Stage 5 reuses). The input keeps permanent side padding
+    // for both icons so typed text never shifts when the clear button
+    // appears.
+    let search_pad = Padding::new(0.0)
+        .left(38.0)
+        .right(36.0)
+        .top(10.0)
+        .bottom(10.0);
+    let search_input = text_input("Search connections...", &state.search)
+        .id(SEARCH_ID)
+        .on_input(Message::SearchChanged)
+        .style(theme::search_input_style)
+        .font(theme::SANS)
+        .size(13.0)
+        .padding(search_pad)
+        .width(Fill);
+    let mut search_layers: Vec<Element<'_, Message>> = vec![
+        search_input.into(),
+        container(icon(Icon::Search, 16.0, t.wood_ash))
+            .height(Fill)
+            .align_y(Alignment::Center)
+            .padding(Padding::new(0.0).left(12.0))
+            .into(),
+    ];
+    if !state.search.is_empty() {
+        search_layers.push(
+            container(
+                button(icon(Icon::Clear, 14.0, t.wood_ash))
+                    .on_press(Message::ClearSearch)
+                    .style(theme::ghost_button)
+                    .padding(6),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .padding(Padding::new(0.0).right(6.0))
+            .into(),
+        );
+    }
+    let search_row = container(stack(search_layers).width(Fill))
+        .padding([16, 20])
+        .width(Fill)
+        .max_width(600);
 
     let body: Element<'_, Message> = if !state.loaded {
-        centered_note("LOADING CONNECTIONS…", "Reading saved profiles.")
+        centered_note("LOADING CONNECTIONS…", "Reading saved profiles.", t)
     } else if let Some(error) = &state.load_error {
         container(
             column![
                 text("COULD NOT LOAD CONNECTIONS")
                     .font(theme::MONO_MEDIUM)
-                    .size(9.5)
-                    .color(theme::TERRACOTTA),
+                    .size(10.0)
+                    .color(t.terracotta),
                 text(error.as_str())
                     .font(theme::MONO)
                     .size(11.0)
-                    .color(theme::SUMI_INK)
+                    .color(t.sumi_ink)
                     .width(Fill),
             ]
             .spacing(8),
@@ -148,14 +156,15 @@ fn list_page(state: &ConnectionsState) -> Element<'_, Message> {
                 centered_note(
                     "NO CONNECTIONS YET",
                     "Use + ADD CONNECTION to save your first MySQL server.",
+                    t,
                 )
             } else {
-                centered_note("NO CONNECTIONS FOUND", "Try a different search.")
+                centered_note("NO CONNECTIONS FOUND", "Try a different search.", t)
             }
         } else {
-            let mut cards = column![].spacing(10).width(Fill);
+            let mut cards = column![].spacing(12).width(Fill);
             for profile in filtered {
-                cards = cards.push(connection_card(profile, state));
+                cards = cards.push(connection_card(profile, state, t));
             }
             scrollable(
                 container(cards)
@@ -167,7 +176,7 @@ fn list_page(state: &ConnectionsState) -> Element<'_, Message> {
                             .left(20.0),
                     )
                     .width(Fill)
-                    .max_width(680),
+                    .max_width(600),
             )
             .width(Fill)
             .height(Fill)
@@ -179,7 +188,7 @@ fn list_page(state: &ConnectionsState) -> Element<'_, Message> {
         column![search_row, body]
             .width(Fill)
             .height(Fill)
-            .max_width(680),
+            .max_width(600),
     )
     .width(Fill)
     .height(Fill)
@@ -199,8 +208,12 @@ fn list_page(state: &ConnectionsState) -> Element<'_, Message> {
 fn connection_card<'a>(
     profile: &'a ConnectionProfile,
     state: &'a ConnectionsState,
+    t: &'a Tokens,
 ) -> Element<'a, Message> {
-    let testing = state.testing_saved.as_deref() == Some(profile.id.as_str());
+    let profile_id = profile.id.as_str();
+    let testing = state.testing_saved.as_deref() == Some(profile_id);
+    let hovered = state.hovered_profile.as_deref() == Some(profile_id);
+    let menu_open = state.open_menu_profile.as_deref() == Some(profile_id);
 
     let mut details = format!("{}@{}:{}", profile.user, profile.host, profile.port);
     if let Some(database) = &profile.database {
@@ -209,30 +222,25 @@ fn connection_card<'a>(
 
     let open_area = button(
         row![
-            container(crate::ui::icons::icon(
-                crate::ui::icons::Icon::DnsOutlined,
-                18.0,
-                theme::WOOD_ASH,
-            ))
-            .width(40)
-            .height(40)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(icon_tile),
+            container(icon(Icon::DnsOutlined, 18.0, t.wood_ash))
+                .width(40)
+                .height(40)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center)
+                .style(icon_tile),
             column![
                 text(profile.name.as_str())
                     .font(theme::SANS_SEMIBOLD)
                     .size(14.0)
-                    .color(theme::SUMI_INK),
-                text(details)
-                    .font(theme::MONO)
-                    .size(10.5)
-                    .color(theme::WOOD_ASH),
+                    .color(t.sumi_ink),
+                // Flutter detail line is sans (Stage 4.4 font mapping);
+                // it was mono in the pre-parity Iced screen.
+                text(details).font(theme::SANS).size(11.0).color(t.wood_ash),
             ]
             .spacing(4)
             .width(Fill),
         ]
-        .spacing(14)
+        .spacing(16)
         .align_y(Alignment::Center),
     )
     .on_press(Message::OpenConnection(profile.id.clone()))
@@ -240,67 +248,125 @@ fn connection_card<'a>(
     .padding(16)
     .width(Fill);
 
-    let actions = row![
-        small_action(
-            if testing { "TESTING…" } else { "TEST" },
-            theme::WOOD_ASH,
-            (!testing).then(|| Message::TestSavedProfile(profile.id.clone())),
-        ),
-        small_action(
-            "EDIT",
-            theme::WOOD_ASH,
-            Some(Message::EditConnection(profile.id.clone())),
-        ),
-        small_action(
-            "DELETE",
-            theme::TERRACOTTA,
-            Some(Message::DeleteRequested(profile.id.clone())),
-        ),
-    ]
-    .spacing(2)
-    .align_y(Alignment::Center);
+    // Flutter parity (Stage 4.3): the `⋯` menu button only appears on
+    // hover (it always occupies its place, like Flutter's `Opacity`).
+    // It stays visible while its menu is open or a test is running.
+    // Test is an Iced addition with no Flutter counterpart; it lives in
+    // the same menu so it stays discoverable.
+    let menu_button: Element<'_, Message> = if hovered || menu_open || testing {
+        button(icon(Icon::MoreHoriz, 20.0, t.wood_ash))
+            .on_press(Message::ConnectionMenuToggled(profile.id.clone()))
+            .style(theme::ghost_button)
+            .padding([6, 8])
+            .into()
+    } else {
+        Space::new()
+            .width(Length::Fixed(36.0))
+            .height(Length::Fixed(32.0))
+            .into()
+    };
 
-    container(row![open_area, actions].align_y(Alignment::Center))
+    let mut card_column =
+        column![row![open_area, menu_button].align_y(Alignment::Center),].width(Fill);
+
+    if menu_open {
+        card_column = card_column.push(
+            container(
+                container(
+                    column![
+                        card_menu_entry(
+                            "Edit",
+                            t.sumi_ink,
+                            Some(Message::EditConnection(profile.id.clone())),
+                        ),
+                        card_menu_entry(
+                            if testing { "Testing…" } else { "Test" },
+                            if testing { t.hint } else { t.sumi_ink },
+                            (!testing).then(|| Message::TestSavedProfile(profile.id.clone())),
+                        ),
+                        card_menu_entry(
+                            "Delete",
+                            t.terracotta,
+                            Some(Message::DeleteRequested(profile.id.clone())),
+                        ),
+                    ]
+                    .spacing(2)
+                    .padding([4, 0]),
+                )
+                .width(160)
+                .style(move |theme| {
+                    let t = Tokens::for_theme(theme);
+                    container::Style {
+                        background: Some(t.white.into()),
+                        text_color: Some(t.sumi_ink),
+                        border: Border {
+                            color: t.divider_clay,
+                            width: t.hairline,
+                            radius: t.radius.into(),
+                        },
+                        ..Default::default()
+                    }
+                }),
+            )
+            .width(Fill)
+            .align_x(Alignment::End)
+            .padding(Padding::new(0.0).top(8.0).right(8.0).bottom(8.0)),
+        );
+    }
+
+    let card = container(card_column)
         .width(Fill)
-        .style(theme::connection_card)
+        .style(theme::connection_card);
+
+    mouse_area(card)
+        .on_enter(Message::ConnectionCardHovered(profile.id.clone()))
+        .on_exit(Message::ConnectionCardUnhovered(profile.id.clone()))
         .into()
 }
 
-fn icon_tile(_theme: &Theme) -> container::Style {
-    container::Style {
-        background: Some(theme::WASHI_CREAM.into()),
-        text_color: Some(theme::WOOD_ASH),
-        border: Border {
-            color: theme::DIVIDER_CLAY,
-            width: theme::HAIRLINE,
-            radius: theme::RADIUS.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn small_action<'a>(
+fn card_menu_entry<'a>(
     label: &'a str,
     color: iced::Color,
     message: Option<Message>,
 ) -> Element<'a, Message> {
-    button(text(label).font(theme::MONO_MEDIUM).size(9.0).color(color))
-        .on_press_maybe(message)
-        .style(theme::ghost_button)
-        .padding([5, 8])
-        .into()
+    button(
+        text(label)
+            .font(theme::SANS)
+            .size(13.0)
+            .color(color)
+            .width(Fill),
+    )
+    .on_press_maybe(message)
+    .style(theme::ghost_button)
+    .padding([8, 12])
+    .width(Fill)
+    .into()
+}
+
+fn icon_tile(theme: &Theme) -> container::Style {
+    let t = Tokens::for_theme(theme);
+    container::Style {
+        background: Some(t.washi_cream.into()),
+        text_color: Some(t.wood_ash),
+        border: Border {
+            color: t.divider_clay,
+            width: t.hairline,
+            radius: t.radius.into(),
+        },
+        ..Default::default()
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Create / edit form
 // ---------------------------------------------------------------------------
 
-fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
+fn form_page<'a>(form: &'a ConnectionForm, t: &'a Tokens) -> Element<'a, Message> {
     let back_button = button(
         text("← CONNECTIONS")
             .font(theme::MONO_MEDIUM)
             .size(9.5)
-            .color(theme::WOOD_ASH),
+            .color(t.wood_ash),
     )
     .on_press_maybe((!form.saving).then_some(Message::FormBack))
     .style(theme::ghost_button)
@@ -311,7 +377,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
         text(form.title())
             .font(theme::MONO_BOLD)
             .size(13.0)
-            .color(theme::SUMI_INK),
+            .color(t.sumi_ink),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
@@ -321,7 +387,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
             text("SAVING…")
                 .font(theme::MONO_MEDIUM)
                 .size(9.5)
-                .color(theme::WOOD_ASH),
+                .color(t.wood_ash),
         );
     }
     let header = container(header_row)
@@ -404,26 +470,29 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
             },
             Message::FormToggleClearPassword,
             !form.saving,
+            t,
         ));
     }
     password_controls = password_controls.push(small_text_button(
         if form.show_password { "HIDE" } else { "SHOW" },
         Message::FormToggleShowPassword,
         !form.saving,
+        t,
     ));
 
     let mut content = column![
-        section_label("DATABASE SERVER"),
+        section_label("DATABASE SERVER", t),
         Space::new().height(Length::Fixed(10.0)),
-        mysql_pill(),
+        mysql_pill(t),
         Space::new().height(Length::Fixed(26.0)),
-        section_label("CONNECTION DETAILS"),
+        section_label("CONNECTION DETAILS", t),
         Space::new().height(Length::Fixed(14.0)),
         labeled_field(
             "CONNECTION NAME",
             name_input.into(),
             form.errors.name.as_deref(),
             None,
+            t,
         ),
         Space::new().height(Length::Fixed(14.0)),
         row![
@@ -432,6 +501,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
                 host_input.into(),
                 form.errors.host.as_deref(),
                 None,
+                t,
             ))
             .width(Fill),
             container(labeled_field(
@@ -439,6 +509,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
                 port_input.into(),
                 form.errors.port.as_deref(),
                 None,
+                t,
             ))
             .width(120),
         ]
@@ -450,6 +521,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
             user_input.into(),
             form.errors.user.as_deref(),
             None,
+            t,
         ),
         Space::new().height(Length::Fixed(14.0)),
         labeled_field(
@@ -457,15 +529,16 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
             password_input.into(),
             None,
             Some(password_controls.into()),
+            t,
         ),
         Space::new().height(Length::Fixed(14.0)),
-        labeled_field("DATABASE", database_input.into(), None, None),
+        labeled_field("DATABASE", database_input.into(), None, None, t),
         Space::new().height(Length::Fixed(20.0)),
     ]
     .width(Fill)
     .max_width(480);
 
-    if let Some(test) = test_status(&form.test) {
+    if let Some(test) = test_status(&form.test, t) {
         content = content
             .push(Space::new().height(Length::Fixed(4.0)))
             .push(test)
@@ -481,11 +554,11 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
                         text("COULD NOT SAVE CONNECTION")
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::TERRACOTTA),
+                            .color(t.terracotta),
                         text(error.as_str())
                             .font(theme::MONO)
                             .size(11.0)
-                            .color(theme::SUMI_INK)
+                            .color(t.sumi_ink)
                             .width(Fill),
                     ]
                     .spacing(6),
@@ -502,13 +575,12 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
     } else {
         "TEST CONNECTION"
     };
-    let test_button = button(text(test_label).font(theme::MONO_MEDIUM).size(9.5).color(
-        if form.busy() {
-            theme::HINT
-        } else {
-            theme::SUMI_INK
-        },
-    ))
+    let test_button = button(
+        text(test_label)
+            .font(theme::MONO_MEDIUM)
+            .size(9.5)
+            .color(if form.busy() { t.hint } else { t.sumi_ink }),
+    )
     .on_press_maybe((!form.busy()).then_some(Message::FormTest))
     .style(theme::outline_button)
     .padding([10, 16]);
@@ -524,7 +596,7 @@ fn form_page(form: &ConnectionForm) -> Element<'_, Message> {
         text(submit_label)
             .font(theme::MONO_MEDIUM)
             .size(9.5)
-            .color(theme::WHITE),
+            .color(t.white),
     )
     .on_press_maybe((!form.busy()).then_some(Message::FormSubmit))
     .style(theme::primary_button)
@@ -563,11 +635,12 @@ fn labeled_field<'a>(
     input: Element<'a, Message>,
     error: Option<&'a str>,
     right: Option<Element<'a, Message>>,
+    t: &Tokens,
 ) -> Element<'a, Message> {
     let mut label_row = row![text(label)
         .font(theme::MONO_MEDIUM)
         .size(9.0)
-        .color(theme::WOOD_ASH)];
+        .color(t.wood_ash)];
     if let Some(right) = right {
         label_row = label_row.push(Space::new().width(Length::Fill)).push(right);
     }
@@ -580,12 +653,9 @@ fn labeled_field<'a>(
     .width(Fill);
 
     if let Some(error) = error {
-        block = block.push(Space::new().height(Length::Fixed(4.0))).push(
-            text(error)
-                .font(theme::SANS)
-                .size(10.5)
-                .color(theme::TERRACOTTA),
-        );
+        block = block
+            .push(Space::new().height(Length::Fixed(4.0)))
+            .push(text(error).font(theme::SANS).size(10.5).color(t.terracotta));
     }
     block.into()
 }
@@ -594,12 +664,13 @@ fn small_text_button(
     label: &'static str,
     message: Message,
     enabled: bool,
+    t: &Tokens,
 ) -> Element<'static, Message> {
     button(
         text(label)
             .font(theme::MONO_MEDIUM)
             .size(8.0)
-            .color(theme::WOOD_ASH),
+            .color(t.wood_ash),
     )
     .on_press_maybe(enabled.then_some(message))
     .style(theme::ghost_button)
@@ -607,28 +678,17 @@ fn small_text_button(
     .into()
 }
 
-fn section_label(label: &'static str) -> Element<'static, Message> {
+fn section_label(label: &'static str, t: &Tokens) -> Element<'static, Message> {
     text(label)
         .font(theme::MONO_MEDIUM)
         .size(9.5)
-        .color(theme::WOOD_ASH)
+        .color(t.wood_ash)
         .into()
 }
 
-fn mysql_pill() -> Element<'static, Message> {
-    let dot = container(
-        Space::new()
-            .width(Length::Fixed(6.0))
-            .height(Length::Fixed(6.0)),
-    )
-    .style(|_| container::Style {
-        background: Some(theme::MUJI_RED.into()),
-        border: Border {
-            radius: 3.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+fn mysql_pill(t: &Tokens) -> Element<'static, Message> {
+    let t = *t;
+    let dot = icon(Icon::Circle, 6.0, t.muji_red);
 
     container(
         row![
@@ -636,34 +696,34 @@ fn mysql_pill() -> Element<'static, Message> {
             text("MySQL Server")
                 .font(theme::SANS_SEMIBOLD)
                 .size(12.5)
-                .color(theme::SUMI_INK),
+                .color(t.sumi_ink),
         ]
         .spacing(8)
         .align_y(Alignment::Center),
     )
     .padding([9, 14])
-    .style(|_| container::Style {
-        background: Some(theme::KRAFT_SAND.into()),
+    .style(move |_| container::Style {
+        background: Some(t.kraft_sand.into()),
         border: Border {
-            color: theme::DIVIDER_CLAY,
-            width: theme::HAIRLINE,
-            radius: theme::RADIUS.into(),
+            color: t.divider_clay,
+            width: t.hairline,
+            radius: t.radius.into(),
         },
         ..Default::default()
     })
     .into()
 }
 
-fn test_status<'a>(test: &'a ConnectionTest) -> Option<Element<'a, Message>> {
+fn test_status<'a>(test: &'a ConnectionTest, t: &'a Tokens) -> Option<Element<'a, Message>> {
     match test {
         ConnectionTest::Idle => None,
         ConnectionTest::Testing => {
             let line: Element<'a, Message> = row![
-                text("●").size(8.0).color(theme::WOOD_ASH),
+                icon(Icon::Circle, 10.0, t.wood_ash),
                 text("TESTING CONNECTION…")
                     .font(theme::MONO_MEDIUM)
                     .size(9.5)
-                    .color(theme::WOOD_ASH),
+                    .color(t.wood_ash),
             ]
             .spacing(8)
             .align_y(Alignment::Center)
@@ -674,29 +734,29 @@ fn test_status<'a>(test: &'a ConnectionTest) -> Option<Element<'a, Message>> {
             container(
                 column![
                     row![
-                        text("●").size(8.0).color(theme::MOSS_GREEN),
+                        icon(Icon::CheckCircle, 14.0, t.moss_green),
                         text("CONNECTED")
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::MOSS_GREEN),
+                            .color(t.moss_green),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
                     text(format!("MySQL {version}"))
                         .font(theme::MONO)
                         .size(11.0)
-                        .color(theme::SUMI_INK),
+                        .color(t.sumi_ink),
                 ]
                 .spacing(6),
             )
             .padding(12)
             .width(Fill)
             .style(|_| container::Style {
-                background: Some(theme::WHITE.into()),
+                background: Some(t.white.into()),
                 border: Border {
-                    color: theme::MOSS_GREEN,
-                    width: theme::HAIRLINE,
-                    radius: theme::RADIUS.into(),
+                    color: t.moss_green,
+                    width: t.hairline,
+                    radius: t.radius.into(),
                 },
                 ..Default::default()
             })
@@ -708,11 +768,11 @@ fn test_status<'a>(test: &'a ConnectionTest) -> Option<Element<'a, Message>> {
                     text("CONNECTION FAILED")
                         .font(theme::MONO_MEDIUM)
                         .size(9.5)
-                        .color(theme::TERRACOTTA),
+                        .color(t.terracotta),
                     text(error.as_str())
                         .font(theme::MONO)
                         .size(11.0)
-                        .color(theme::SUMI_INK)
+                        .color(t.sumi_ink)
                         .width(Fill),
                 ]
                 .spacing(6),
@@ -732,17 +792,18 @@ fn test_status<'a>(test: &'a ConnectionTest) -> Option<Element<'a, Message>> {
 fn modal_layer<'a>(
     state: &'a ConnectionsState,
     modal: &'a ConnectionsModal,
+    t: &'a Tokens,
 ) -> Element<'a, Message> {
     let card: Element<'a, Message> = match modal {
         ConnectionsModal::ConfirmDelete { name, .. } => {
             let deleting = state.deleting_profile.is_some();
             let deleting_line: Element<'a, Message> = if deleting {
                 row![
-                    text("●").size(8.0).color(theme::WOOD_ASH),
+                    icon(Icon::Circle, 10.0, t.wood_ash),
                     text("DELETING…")
                         .font(theme::MONO_MEDIUM)
                         .size(9.5)
-                        .color(theme::WOOD_ASH),
+                        .color(t.wood_ash),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -754,15 +815,15 @@ fn modal_layer<'a>(
                 text("DELETE CONNECTION")
                     .font(theme::MONO_MEDIUM)
                     .size(9.5)
-                    .color(theme::TERRACOTTA),
+                    .color(t.terracotta),
                 text(format!("Delete \"{name}\"?"))
                     .font(theme::SANS_SEMIBOLD)
                     .size(16.0)
-                    .color(theme::SUMI_INK),
+                    .color(t.sumi_ink),
                 text("The saved profile and its keyring password will be removed. This cannot be undone.")
                     .font(theme::SANS)
                     .size(12.5)
-                    .color(theme::WOOD_ASH)
+                    .color(t.wood_ash)
                     .width(Fill),
                 Space::new().height(Length::Fixed(6.0)),
                 deleting_line,
@@ -772,7 +833,7 @@ fn modal_layer<'a>(
                         text("CANCEL")
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::WOOD_ASH),
+                            .color(t.wood_ash),
                     )
                     .on_press_maybe((!deleting).then_some(Message::ModalDismiss))
                     .style(theme::ghost_button)
@@ -781,7 +842,7 @@ fn modal_layer<'a>(
                         text(if deleting { "DELETING…" } else { "DELETE" })
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::WHITE),
+                            .color(t.white),
                     )
                     .on_press_maybe((!deleting).then_some(Message::DeleteConfirmed))
                     .style(theme::danger_button)
@@ -801,7 +862,7 @@ fn modal_layer<'a>(
                 text("IMPORT LEGACY CONNECTIONS")
                     .font(theme::MONO_MEDIUM)
                     .size(9.5)
-                    .color(theme::WOOD_ASH),
+                    .color(t.wood_ash),
                 text(format!(
                     "Found {} saved connection{}",
                     summary.connection_count,
@@ -809,15 +870,15 @@ fn modal_layer<'a>(
                 ))
                 .font(theme::SANS_SEMIBOLD)
                 .size(16.0)
-                .color(theme::SUMI_INK),
+                .color(t.sumi_ink),
                 text("Grid can import them into the new config and move their passwords to the system keyring. The original file is backed up first, then rewritten without passwords.")
                     .font(theme::SANS)
                     .size(12.5)
-                    .color(theme::WOOD_ASH)
+                    .color(t.wood_ash)
                     .width(Fill),
                 Space::new().height(Length::Fixed(4.0)),
-                labeled_path("LEGACY FILE", summary.path.display().to_string()),
-                labeled_path("BACKUP TO", summary.backup_path.display().to_string()),
+                labeled_path("LEGACY FILE", summary.path.display().to_string(), t),
+                labeled_path("BACKUP TO", summary.backup_path.display().to_string(), t),
                 Space::new().height(Length::Fixed(4.0)),
             ]
             .spacing(10)
@@ -826,11 +887,11 @@ fn modal_layer<'a>(
             if importing {
                 content = content.push(
                     row![
-                        text("●").size(8.0).color(theme::WOOD_ASH),
+                        icon(Icon::Circle, 10.0, t.wood_ash),
                         text("IMPORTING…")
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::WOOD_ASH),
+                            .color(t.wood_ash),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -844,11 +905,11 @@ fn modal_layer<'a>(
                             text("IMPORT FAILED")
                                 .font(theme::MONO_MEDIUM)
                                 .size(9.5)
-                                .color(theme::TERRACOTTA),
+                                .color(t.terracotta),
                             text(error.as_str())
                                 .font(theme::MONO)
                                 .size(11.0)
-                                .color(theme::SUMI_INK)
+                                .color(t.sumi_ink)
                                 .width(Fill),
                         ]
                         .spacing(6),
@@ -866,7 +927,7 @@ fn modal_layer<'a>(
                         text("NOT NOW")
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::WOOD_ASH),
+                            .color(t.wood_ash),
                     )
                     .on_press_maybe((!importing).then_some(Message::ModalDismiss))
                     .style(theme::ghost_button)
@@ -875,7 +936,7 @@ fn modal_layer<'a>(
                         text(if importing { "IMPORTING…" } else { "IMPORT" })
                             .font(theme::MONO_MEDIUM)
                             .size(9.5)
-                            .color(theme::WHITE),
+                            .color(t.white),
                     )
                     .on_press_maybe((!importing).then_some(Message::ImportConfirm))
                     .style(theme::primary_button)
@@ -912,16 +973,16 @@ fn modal_card<'a>(
         .into()
 }
 
-fn labeled_path<'a>(label: &'static str, value: String) -> Element<'a, Message> {
+fn labeled_path<'a>(label: &'static str, value: String, t: &Tokens) -> Element<'a, Message> {
     column![
         text(label)
             .font(theme::MONO_MEDIUM)
             .size(8.5)
-            .color(theme::WOOD_ASH),
+            .color(t.wood_ash),
         text(value)
             .font(theme::MONO)
             .size(10.0)
-            .color(theme::SUMI_INK)
+            .color(t.sumi_ink)
             .width(Fill),
     ]
     .spacing(3)
@@ -929,17 +990,14 @@ fn labeled_path<'a>(label: &'static str, value: String) -> Element<'a, Message> 
     .into()
 }
 
-fn centered_note(title: &'static str, hint: &'static str) -> Element<'static, Message> {
+fn centered_note(title: &'static str, hint: &'static str, t: &Tokens) -> Element<'static, Message> {
     container(
         column![
             text(title)
                 .font(theme::MONO_MEDIUM)
                 .size(10.0)
-                .color(theme::WOOD_ASH),
-            text(hint)
-                .font(theme::SANS)
-                .size(12.5)
-                .color(theme::WOOD_ASH),
+                .color(t.wood_ash),
+            text(hint).font(theme::SANS).size(12.5).color(t.wood_ash),
         ]
         .spacing(6)
         .align_x(Alignment::Center),
@@ -957,4 +1015,83 @@ fn hline() -> Element<'static, Message> {
         .height(Length::Fixed(0.5))
         .style(theme::hairline_fill)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme;
+
+    fn profile(id: &str) -> ConnectionProfile {
+        ConnectionProfile {
+            id: id.to_string(),
+            name: "local".to_string(),
+            host: "127.0.0.1".to_string(),
+            port: 3306,
+            user: "root".to_string(),
+            database: Some("app".to_string()),
+        }
+    }
+
+    #[test]
+    fn list_page_constructs_in_every_card_state() {
+        let theme = theme::muji();
+        for state in [
+            ConnectionsState::default(),
+            ConnectionsState {
+                loaded: true,
+                profiles: vec![profile("p1")],
+                ..Default::default()
+            },
+            ConnectionsState {
+                loaded: true,
+                profiles: vec![profile("p1")],
+                search: "loc".to_string(),
+                hovered_profile: Some("p1".to_string()),
+                ..Default::default()
+            },
+            ConnectionsState {
+                loaded: true,
+                profiles: vec![profile("p1")],
+                open_menu_profile: Some("p1".to_string()),
+                ..Default::default()
+            },
+            ConnectionsState {
+                loaded: true,
+                profiles: vec![profile("p1")],
+                testing_saved: Some("p1".to_string()),
+                open_menu_profile: Some("p1".to_string()),
+                ..Default::default()
+            },
+        ] {
+            let _ = view(&state, &theme);
+        }
+    }
+
+    #[test]
+    fn form_and_modals_construct() {
+        let theme = theme::muji();
+        let mut form = ConnectionForm::edit(&profile("p1"));
+        form.test = ConnectionTest::Success("8.0.36".to_string());
+        let _ = view(
+            &ConnectionsState {
+                form: Some(form),
+                ..Default::default()
+            },
+            &theme,
+        );
+        let _ = view(
+            &ConnectionsState {
+                loaded: true,
+                profiles: vec![profile("p1")],
+                modal: Some(ConnectionsModal::ConfirmDelete {
+                    profile_id: "p1".to_string(),
+                    name: "local".to_string(),
+                }),
+                deleting_profile: Some("p1".to_string()),
+                ..Default::default()
+            },
+            &theme,
+        );
+    }
 }

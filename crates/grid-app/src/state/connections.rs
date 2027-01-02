@@ -26,6 +26,11 @@ pub struct ConnectionsState {
     pub modal: Option<ConnectionsModal>,
     /// Profile id with an in-flight "TEST" action from a card.
     pub testing_saved: Option<String>,
+    /// Profile whose card is currently hovered (Stage 4: reveals the `⋯`
+    /// menu button, matching Flutter's hover-only `PopupMenuButton`).
+    pub hovered_profile: Option<String>,
+    /// Profile whose card `⋯` menu is open (Stage 4).
+    pub open_menu_profile: Option<String>,
     /// Profile id with an in-flight delete.
     pub deleting_profile: Option<String>,
     pub importing: bool,
