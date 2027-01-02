@@ -14,7 +14,9 @@
 //! editor first (their own copy/bold/etc. bindings win while typing), and
 //! only falls through to the table-copy shortcut when nothing consumed it.
 
-use iced::{stream, Subscription};
+#[cfg(target_os = "macos")]
+use iced::stream;
+use iced::Subscription;
 
 use crate::app::{MenuItem, Message};
 
@@ -140,6 +142,9 @@ pub fn owns_primary_shortcut(character: char) -> bool {
 /// called once from the first `WindowOpened` update (installing before
 /// the event loop exists lets winit replace the main menu). Idempotent.
 /// No-op on other platforms (fallback strip).
+// On non-macOS the early return below is the last statement (the install
+// call is cfg'd out), which clippy flags as needless there.
+#[cfg_attr(not(target_os = "macos"), allow(clippy::needless_return))]
 pub fn install() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
