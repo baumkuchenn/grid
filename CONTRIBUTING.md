@@ -20,6 +20,8 @@ Rules:
 - Branch from up-to-date `main`; keep branches short (days, not weeks).
 - Head branches are auto-deleted after merge (repository setting).
 - Force-push and deletion are blocked on `main`, `archive/**`, and `v*` tags.
+- Archive branches require a pull request for maintenance changes. They do not
+  require an approving review while the repository has a single maintainer.
 - Repository admins may bypass the `main` ruleset **only through a pull
   request** (`pull_request` bypass mode) — direct pushes stay blocked for everyone.
 
